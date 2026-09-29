@@ -17,6 +17,7 @@
 - 📬 **Real email communication** — IMAP/SMTP driven, not a chat window. All correspondence lives in your mailbox forever.
 - 👥 **Profile-first structure** — each `character × relationship` pair has its own prompts, memory, and archive.
 - 🧠 **Two-stage LLM pipeline** — Stage 1 understands the incoming letter and extracts candidate memories; Stage 2 writes the reply in character.
+- **Codex subscription support** — use your ChatGPT subscription through Codex CLI for text and the built-in Image Gen tool for pictures, without a model API key. See [setup](#codex-subscription-provider).
 - 🖼️ **Optional image generation** — Stage 2 produces a `scene_card` rendered by a separate image provider. Failures halt the run cleanly.
 - ⏰ **Cross-platform scheduling** — one-command install for macOS `launchd` and Windows Task Scheduler.
 - 🔒 **Local, auditable storage** — run state in SQLite; long-term memory and episodes are plain JSON files you can read and hand-edit.
@@ -109,6 +110,8 @@ python3 -m pytest
 ```
 
 ### Configure
+
+Choose an API provider or follow the [Codex subscription setup](#codex-subscription-provider). Both options still require the character mailbox's IMAP/SMTP credentials.
 
 The repo ships with a placeholder `config.example.yaml` at the root. Copy and edit that file directly.
 
@@ -359,7 +362,9 @@ Config rules:
 
 ### Codex subscription provider
 
-Use `codex_cli` for either text stage, images, or all three. Existing API providers can be mixed with it:
+Use `codex_cli` for either text stage, images, or all three. Character and relationship generation also use the Stage 2 provider. Selecting Codex for all three removes the need for text and image API keys; existing API providers remain available and can be mixed with it. Mail and memory are still processed by an external model.
+
+The following setup uses a dedicated login directory to keep dropline separate from your personal Codex instructions. Replace both absolute paths with paths on your machine:
 
 ```yaml
 llm:
@@ -376,14 +381,36 @@ codex_cli:
   text_model: "gpt-6-astra"
   reasoning_effort: "high"
   timeout_seconds: 600
-  # codex_home: "/absolute/path/to/dropline/runtime/codex"
+  codex_home: "/absolute/path/to/dropline/runtime/codex"
 ```
 
-Install Codex CLI and its Image Gen skill, then log in manually using `codex login`. For a dedicated directory, set `codex_home` and use the same `CODEX_HOME` for login; for example, `CODEX_HOME=/absolute/path/to/dropline/runtime/codex codex login`. Without this setting, dropline uses the process's `CODEX_HOME` or `~/.codex`. It does not copy credentials or start login automatically. The installed skill is read from the process's default Codex home under `skills/.system/imagegen/SKILL.md`, even when authentication uses a dedicated directory.
+Install Codex CLI and its Image Gen skill, then log in with your ChatGPT account using the same directory as `codex_home`. For macOS/Linux shells:
+
+```bash
+mkdir -p /absolute/path/to/dropline/runtime/codex
+CODEX_HOME=/absolute/path/to/dropline/runtime/codex /absolute/path/to/codex login
+CODEX_HOME=/absolute/path/to/dropline/runtime/codex /absolute/path/to/codex login status
+```
+
+Confirm that the status is `Logged in using ChatGPT`. On Windows, set `CODEX_HOME` to that directory in a separate terminal, run `codex login` and `codex login status`, then close that terminal. Use the executable's absolute path in scheduled jobs.
+
+Set `CODEX_HOME` only for login/status commands; let `codex_home` select the authentication directory when running dropline. The installed skill is read from the process's default Codex home under `skills/.system/imagegen/SKILL.md`, even when authentication uses a dedicated directory. Without `codex_home`, dropline uses the process's `CODEX_HOME` or `~/.codex`. It does not copy credentials or start login automatically.
 
 The adapter forces ChatGPT authentication and removes API-key environment overrides. It disables unrelated tools, automatic skill instructions and Codex memory, and supplies the task payload and explicit task instructions. **Codex 0.157.1 still reads the selected Codex home's global `AGENTS.md`/`AGENTS.override.md`.** Use a dedicated home without those files to keep personal instructions out of the model context. A dedicated home requires its own manual login; the same subscription can be used.
 
 Images use the installed Image Gen skill's built-in tool, not its API script. Python reads the single PNG belonging to the returned thread ID, checks its location, size and PNG header, and archives it through the existing pipeline. Missing, multiple or invalid images fail the image stage. Authentication errors, quota limits, timeouts and malformed responses also fail the run; there is no automatic API fallback. Subscription limits apply to both text and images. Images remain a required gate when enabled.
+
+**Run with your real mailbox.** Complete the mailbox configuration and select a character and relationship first. Then run from the repository root:
+
+```bash
+python3 -m dropline run-once --config /absolute/path/to/dropline/config.yaml
+```
+
+This command really reads eligible mail, generates text and an image when enabled, sends to `primary_user_recipient`, and commits memory after successful delivery. For a new session, run it once to send the initial proactive letter; then send a test message from an allowlisted address to the character mailbox and run it again to test a reply. Existing sessions can start with the test message. With no pending mail, a run uses proactive mode; unfinished outbound work is recovered first.
+
+For QQ Mail, enable IMAP/SMTP and use the mailbox authorization code in both `mail.character_mailbox.imap.password` and `mail.character_mailbox.smtp.password`. Update both fields when replacing the code; these credentials are separate from the Codex login.
+
+**Optional synthetic acceptance check.** This is separate from the real-mail command above.
 
 The verified CLI baseline is **0.157.1**. Image retrieval depends on that version's [`generated_images/<thread-id>/*.png` implementation](https://github.com/openai/codex/blob/rust-v0.157.1/codex-rs/ext/image-generation/src/artifact.rs), because `exec --json` does not expose image artifact events. Re-run the following opt-in acceptance check after CLI upgrades. It consumes subscription quota for synthetic text and one image, uses a temporary profile and fake mail clients, and **never reads or sends real email**:
 

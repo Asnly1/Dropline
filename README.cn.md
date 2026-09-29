@@ -17,6 +17,7 @@
 - 📬 **真实邮箱通信** — IMAP/SMTP 拉取和发送,不是临时聊天窗口,随时可翻阅邮件记录
 - 👥 **Profile-First 结构** — 每个"角色 × 关系"组合拥有独立的 prompt、记忆、归档
 - 🧠 **双阶段 LLM pipeline** — Stage 1 理解来信并提炼候选记忆,Stage 2 以角色口吻写回信
+- **Codex 订阅支持** — 通过 Codex CLI 使用已有 ChatGPT 订阅生成文本，并调用 Image Gen 内置工具生成配图，无需模型 API key。[配置说明](#使用-codex-订阅)
 - 🖼️ **可选图片生成** — Stage 2 产出 `scene_card`,由独立图片 provider 渲染,失败则整次运行中断
 - ⏰ **跨平台定时调度** — macOS `launchd` / Windows Task Scheduler 一键安装
 - 🔒 **本地存储、可审计** — 运行状态用 SQLite;长期记忆和 episode 都是纯 JSON 文件,人类可读、可手工修改
@@ -109,6 +110,8 @@ python3 -m pytest
 ```
 
 ### 配置
+
+可以选择 API provider，或按 [Codex 订阅配置](#使用-codex-订阅)接入。两种方式都需要配置角色邮箱的 IMAP/SMTP 凭据。
 
 仓库根目录自带一份占位符 `config.example.yaml`,复制并编辑它即可。
 
@@ -360,7 +363,9 @@ schtasks /Delete /TN "dropline" /F
 
 ### 使用 Codex 订阅
 
-两阶段文本和图片都可以选择 `codex_cli`，也可以与现有 API provider 混用：
+两阶段文本和图片都可以选择 `codex_cli`；角色与关系生成也使用 Stage 2 的 provider。三者均选 Codex 时，无需文本或图片 API key，现有 API provider 仍可单独选择或混用。来信和记忆仍会发送给外部模型处理。
+
+以下示例使用独立登录目录，隔离 dropline 与个人 Codex 指令。请把两个绝对路径替换为本机路径：
 
 ```yaml
 llm:
@@ -377,14 +382,36 @@ codex_cli:
   text_model: "gpt-6-astra"
   reasoning_effort: "high"
   timeout_seconds: 600
-  # codex_home: "/absolute/path/to/dropline/runtime/codex"
+  codex_home: "/absolute/path/to/dropline/runtime/codex"
 ```
 
-安装 Codex CLI 和 Image Gen 技能后，手动执行 `codex login`。如果配置了专用 `codex_home`，登录时也要指定同一目录，例如 `CODEX_HOME=/absolute/path/to/dropline/runtime/codex codex login`。未指定时使用进程的 `CODEX_HOME` 或 `~/.codex`。程序不会复制凭据或自动发起登录。Image Gen 技能从进程默认 Codex 目录的 `skills/.system/imagegen/SKILL.md` 读取，不随专用认证目录改变。
+安装 Codex CLI 和 Image Gen 技能后，使用 ChatGPT 账号登录，目录与 `codex_home` 保持一致。macOS/Linux 终端命令如下：
+
+```bash
+mkdir -p /absolute/path/to/dropline/runtime/codex
+CODEX_HOME=/absolute/path/to/dropline/runtime/codex /absolute/path/to/codex login
+CODEX_HOME=/absolute/path/to/dropline/runtime/codex /absolute/path/to/codex login status
+```
+
+确认状态显示 `Logged in using ChatGPT`。Windows 用户可在单独的终端中将 `CODEX_HOME` 设置为该目录，执行 `codex login` 和 `codex login status` 后关闭该终端。定时任务中的可执行文件路径应使用绝对路径。
+
+仅为登录和状态检查命令设置 `CODEX_HOME`；正常运行 dropline 时，由 `codex_home` 选择认证目录。Image Gen 技能从进程默认 Codex 目录的 `skills/.system/imagegen/SKILL.md` 读取，不随专用认证目录改变。省略 `codex_home` 时，认证使用进程的 `CODEX_HOME` 或 `~/.codex`。程序不会复制凭据或自动发起登录。
 
 适配器强制使用 ChatGPT 认证，移除 API key 环境变量覆盖，关闭无关工具、自动技能指令和 Codex 记忆，并传入本次任务指令和数据。**Codex 0.157.1 仍会读取所选 Codex 目录中的全局 `AGENTS.md`／`AGENTS.override.md`。** 如需隔离个人指令，应使用不含这些文件的专用目录，并在该目录下单独登录一次；仍可使用同一订阅。
 
 图片通过 Image Gen 技能的内置工具生成，不调用技能附带的 API 脚本。Python 根据本次会话 ID 读取唯一 PNG，校验位置、大小和文件头后交给现有流程归档。缺图、多图、文件异常、认证失效、额度不足、超时或无效模型结果都会使对应阶段失败，不自动回退到 API。文本和图片均消耗订阅额度；启用图片时，图片失败仍会阻止发信和记忆提交。
+
+**使用真实邮箱运行。** 先完成邮箱配置并选中角色与关系，再从仓库根目录执行：
+
+```bash
+python3 -m dropline run-once --config /absolute/path/to/dropline/config.yaml
+```
+
+该命令会真实读取符合条件的邮件、生成回信与配图、发送到 `primary_user_recipient`，并在发送成功后提交记忆。新会话应先运行一次，发送首封主动来信；之后再从白名单地址向角色邮箱发送测试邮件，并再次运行以验证回信。已有会话可以直接发送测试邮件后运行。没有待处理来信时使用主动来信模式；若存在未完成的发信记录，则优先恢复该记录。
+
+QQ 邮箱需要开启 IMAP/SMTP，并在 `mail.character_mailbox.imap.password` 和 `mail.character_mailbox.smtp.password` 中填写邮箱授权码。更换授权码时同时更新这两处；邮箱认证与 Codex 登录分别配置。
+
+**可选的合成验收。** 以下测试与上面的真实收发命令分开使用。
 
 首个 CLI 验证基线为 **0.157.1**。该版本的 `exec --json` 不返回图片产物事件，因此适配器依赖源码中的 [`generated_images/<thread-id>/*.png` 落盘约定](https://github.com/openai/codex/blob/rust-v0.157.1/codex-rs/ext/image-generation/src/artifact.rs)。升级 CLI 后应重跑以下验收。它会消耗合成文本和一张图片的订阅额度，使用临时角色和假的邮件客户端，**不会读取或发送真实邮件**：
 

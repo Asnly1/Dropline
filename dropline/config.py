@@ -29,6 +29,7 @@ PLACEHOLDER_VALUE_PATTERN = re.compile(r"^(?:REPLACE_ME(?:_[A-Z0-9_]+)?|YOUR_[A-
 HHMM_PATTERN = re.compile(r"^\d{2}:\d{2}$")
 SUPPORTED_LLM_LANGUAGES = ("简体中文", "English")
 SUPPORTED_SMTP_SECURITY = ("ssl", "starttls", "none")
+SUPPORTED_CODEX_REASONING_EFFORTS = ("none", "minimal", "low", "medium", "high", "xhigh")
 
 
 @dataclass(frozen=True, slots=True)
@@ -111,6 +112,15 @@ class ProviderSettings:
 
 
 @dataclass(frozen=True, slots=True)
+class CodexCLISettings:
+    text_model: str = "gpt-6-astra"
+    executable: str = "codex"
+    reasoning_effort: str = "high"
+    timeout_seconds: int = 600
+    codex_home: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
 class LoggingConfig:
     level: str
 
@@ -141,7 +151,7 @@ class Settings:
     mail: MailConfig
     storage: StorageConfig
     llm: LLMConfig
-    providers: dict[str, ProviderSettings]
+    providers: dict[str, ProviderSettings | CodexCLISettings]
     logging: LoggingConfig
     documents: DocumentPaths
     active_profile: ActiveProfileContext | None
@@ -334,7 +344,35 @@ def _load_provider_settings(
     path: str,
     *,
     require_image_model: bool = False,
-) -> ProviderSettings:
+) -> ProviderSettings | CodexCLISettings:
+    if path == "codex_cli":
+        defaults = CodexCLISettings()
+        payload = {
+            "text_model": defaults.text_model,
+            "executable": defaults.executable,
+            "reasoning_effort": defaults.reasoning_effort,
+            "timeout_seconds": defaults.timeout_seconds,
+            **payload,
+        }
+        reasoning_effort = _require_string(payload, "reasoning_effort", f"{path}.reasoning_effort")
+        if reasoning_effort not in SUPPORTED_CODEX_REASONING_EFFORTS:
+            supported = ", ".join(SUPPORTED_CODEX_REASONING_EFFORTS)
+            raise ValueError(f"Invalid config for '{path}.reasoning_effort': expected one of {supported}")
+        codex_home = _optional_string(payload, "codex_home", f"{path}.codex_home")
+        if codex_home is not None:
+            try:
+                absolute_home = Path(codex_home).expanduser().is_absolute()
+            except RuntimeError as exc:
+                raise ValueError(f"Invalid path for '{path}.codex_home'") from exc
+            if not absolute_home:
+                raise ValueError(f"{path}.codex_home must be an absolute path")
+        return CodexCLISettings(
+            text_model=_require_string(payload, "text_model", f"{path}.text_model"),
+            executable=_require_string(payload, "executable", f"{path}.executable"),
+            reasoning_effort=reasoning_effort,
+            timeout_seconds=_require_positive_int(payload, "timeout_seconds", f"{path}.timeout_seconds"),
+            codex_home=codex_home,
+        )
     return ProviderSettings(
         api_key=_require_string(payload, "api_key", f"{path}.api_key"),
         text_model=_require_string(payload, "text_model", f"{path}.text_model"),
@@ -440,8 +478,10 @@ def _required_provider_capabilities(llm: LLMConfig) -> dict[str, str]:
     return required
 
 
-def _load_provider_settings_for_llm(payload: dict[str, Any], llm: LLMConfig) -> dict[str, ProviderSettings]:
-    providers: dict[str, ProviderSettings] = {}
+def _load_provider_settings_for_llm(
+    payload: dict[str, Any], llm: LLMConfig,
+) -> dict[str, ProviderSettings | CodexCLISettings]:
+    providers: dict[str, ProviderSettings | CodexCLISettings] = {}
     for provider_name, capability in _required_provider_capabilities(llm).items():
         spec = get_provider_spec(provider_name)
         provider_payload = _require_mapping(payload, spec.name)
@@ -497,7 +537,8 @@ def validate_live_settings(settings: Settings) -> None:
             return
         for required_name in spec.required_paths(capability):
             require(f"{spec.name}.{required_name}", getattr(provider_settings, required_name))
-        require_api_key(spec.name, provider_settings.api_key)
+        if isinstance(provider_settings, ProviderSettings):
+            require_api_key(spec.name, provider_settings.api_key)
 
     require("mail.primary_user_recipient", settings.mail.primary_user_recipient)
     require("mail.character_mailbox.address", settings.mail.character_mailbox.address)

@@ -3,19 +3,46 @@ from __future__ import annotations
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import Mock, patch
 
+from dropline.config import CodexCLISettings
 from dropline.provider_registry import (
     IMAGE_CAPABILITY,
     TEXT_CAPABILITY,
+    build_provider_client,
     ensure_provider_support,
     get_provider_api_key,
+    get_provider_image_model,
     get_provider_spec,
+    get_provider_text_model,
 )
 
 from tests.helpers import create_test_repo, load_test_settings
 
 
 class ProviderRegistryTests(unittest.TestCase):
+    def test_codex_cli_supports_both_capabilities_with_local_client_builder(self) -> None:
+        spec = get_provider_spec(" CODEX_CLI ")
+        for capability in (TEXT_CAPABILITY, IMAGE_CAPABILITY):
+            self.assertTrue(spec.supports(capability))
+            self.assertEqual(spec.required_paths(capability), ("text_model", "executable"))
+        self.assertEqual(spec.client_builder_path, "dropline.codex_cli:CodexCLIClient")
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            root = Path(tmp_dir).resolve()
+            create_test_repo(root)
+            settings = load_test_settings(root)
+            settings.providers["codex_cli"] = CodexCLISettings(text_model="custom-model")
+            self.assertEqual(get_provider_text_model(settings, "codex_cli"), "custom-model")
+            with self.assertRaisesRegex(ValueError, "local login"):
+                get_provider_api_key(settings, "codex_cli")
+            with self.assertRaisesRegex(ValueError, "image generation tool"):
+                get_provider_image_model(settings, "codex_cli")
+            module = Mock()
+            with patch("dropline.provider_registry.import_module", return_value=module) as import_module:
+                self.assertIs(build_provider_client(settings, "codex_cli"), module.CodexCLIClient.return_value)
+            import_module.assert_called_once_with("dropline.codex_cli")
+            module.CodexCLIClient.assert_called_once_with(settings)
+
     def test_get_provider_spec_exposes_capabilities_and_required_paths(self) -> None:
         openai = get_provider_spec("openai")
         anthropic = get_provider_spec("anthropic")

@@ -85,7 +85,7 @@ flowchart LR
 
 - Python `>= 3.12`
 - A mailbox (QQ / Gmail / 163 / etc.) with IMAP/SMTP app-password enabled — this becomes the **character's mailbox**
-- An API key for at least one LLM provider
+- An API key for an LLM provider, or Codex CLI with a ChatGPT subscription login
 
 ### Install
 
@@ -337,6 +337,7 @@ schtasks /Delete /TN "dropline" /F
 | Provider  | Default text model             | Default image model          |
 | --------- | ------------------------------ | ---------------------------- |
 | OpenAI    | `gpt-5.5`                      | `gpt-image-2-2026-04-21`     |
+| Codex CLI | `gpt-6-astra`                  | Image Gen built-in tool     |
 | Gemini    | `gemini-3.1-pro-preview`       | `gemini-3-pro-image-preview` |
 | Anthropic | `claude-opus-4-8`              | —                            |
 | Grok      | `grok-4.20-0309-non-reasoning` | `grok-imagine-image-pro`     |
@@ -352,9 +353,48 @@ Config rules:
 - `llm.stage1.provider` / `llm.stage2.provider` choose the **text** provider
 - `llm.image.provider` chooses the **image** provider
 - You only need to configure the active `llm.stage1.provider`, `llm.stage2.provider`, and, when images are enabled, `llm.image.provider`
-- The active text provider needs `api_key` and `text_model`; the active image provider also needs `image_model`
+- API providers need `api_key` and `text_model`; an active API image provider also needs `image_model`. Codex CLI uses its saved ChatGPT login instead.
 - Unused provider blocks may be deleted or left as placeholders. Missing `api_key` / model fields there will not block startup; fill them in when switching providers
 - When `llm.image.enabled=false`, image generation is skipped entirely and Stage 2 no longer needs to emit a `scene_card`
+
+### Codex subscription provider
+
+Use `codex_cli` for either text stage, images, or all three. Existing API providers can be mixed with it:
+
+```yaml
+llm:
+  language: "English"
+  stage1:
+    provider: "codex_cli"
+  stage2:
+    provider: "codex_cli"
+  image:
+    enabled: true
+    provider: "codex_cli"
+codex_cli:
+  executable: "/absolute/path/to/codex"
+  text_model: "gpt-6-astra"
+  reasoning_effort: "high"
+  timeout_seconds: 600
+  # codex_home: "/absolute/path/to/dropline/runtime/codex"
+```
+
+Install Codex CLI and its Image Gen skill, then log in manually using `codex login`. For a dedicated directory, set `codex_home` and use the same `CODEX_HOME` for login; for example, `CODEX_HOME=/absolute/path/to/dropline/runtime/codex codex login`. Without this setting, dropline uses the process's `CODEX_HOME` or `~/.codex`. It does not copy credentials or start login automatically. The installed skill is read from the process's default Codex home under `skills/.system/imagegen/SKILL.md`, even when authentication uses a dedicated directory.
+
+The adapter forces ChatGPT authentication and removes API-key environment overrides. It disables unrelated tools, automatic skill instructions and Codex memory, and supplies the task payload and explicit task instructions. **Codex 0.157.1 still reads the selected Codex home's global `AGENTS.md`/`AGENTS.override.md`.** Use a dedicated home without those files to keep personal instructions out of the model context. A dedicated home requires its own manual login; the same subscription can be used.
+
+Images use the installed Image Gen skill's built-in tool, not its API script. Python reads the single PNG belonging to the returned thread ID, checks its location, size and PNG header, and archives it through the existing pipeline. Missing, multiple or invalid images fail the image stage. Authentication errors, quota limits, timeouts and malformed responses also fail the run; there is no automatic API fallback. Subscription limits apply to both text and images. Images remain a required gate when enabled.
+
+The verified CLI baseline is **0.157.1**. Image retrieval depends on that version's [`generated_images/<thread-id>/*.png` implementation](https://github.com/openai/codex/blob/rust-v0.157.1/codex-rs/ext/image-generation/src/artifact.rs), because `exec --json` does not expose image artifact events. Re-run the following opt-in acceptance check after CLI upgrades. It consumes subscription quota for synthetic text and one image, uses a temporary profile and fake mail clients, and **never reads or sends real email**:
+
+```bash
+DROPLINE_CODEX_LIVE=1 \
+DROPLINE_CODEX_EXECUTABLE=/absolute/path/to/codex \
+DROPLINE_CODEX_HOME=/absolute/path/to/dropline/runtime/codex \
+python -m pytest -q tests/test_codex_cli_live.py
+```
+
+Omit `DROPLINE_CODEX_HOME` to test the current default login directory. Scheduled jobs need an absolute executable path and access to the same login directory. A successful terminal call alone does not establish that a different OS user can use that login.
 
 ---
 

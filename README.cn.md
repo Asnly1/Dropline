@@ -85,7 +85,7 @@ flowchart LR
 
 - Python `>= 3.12`
 - 一个可开启 IMAP/SMTP 授权码的邮箱(QQ / Gmail / 163 等)作为**角色邮箱**
-- 至少一家 LLM provider 的 API key
+- 一家 LLM provider 的 API key，或已使用 ChatGPT 订阅登录的 Codex CLI
 
 ### 安装
 
@@ -336,6 +336,7 @@ schtasks /Delete /TN "dropline" /F
 | Provider        | 默认文本模型                   | 默认图片模型                 |
 | --------------- | ------------------------------ | ---------------------------- |
 | OpenAI          | `gpt-5.5`                      | `gpt-image-2-2026-04-21`     |
+| Codex CLI       | `gpt-6-astra`                  | Image Gen 内置工具          |
 | Gemini          | `gemini-3.1-pro-preview`       | `gemini-3-pro-image-preview` |
 | Anthropic       | `claude-opus-4-8`              | —                            |
 | Grok            | `grok-4.20-0309-non-reasoning` | `grok-imagine-image-pro`     |
@@ -351,11 +352,50 @@ schtasks /Delete /TN "dropline" /F
 - `llm.stage1.provider` / `llm.stage2.provider` 决定**文本** provider
 - `llm.image.provider` 决定**图片** provider
 - 只需要配置当前 `llm.stage1.provider`、`llm.stage2.provider`,以及启用图片时的 `llm.image.provider`
-- 当前文本 provider 需要 `api_key` 和 `text_model`;当前图片 provider 还需要 `image_model`
+- API provider 需要 `api_key` 和 `text_model`；启用图片的 API provider 还需要 `image_model`。Codex CLI 使用已保存的 ChatGPT 登录态。
 - 未使用 provider 块可以删除,也可以保留占位;缺 `api_key` / 模型字段不会阻塞启动,等切换 provider 时再补齐
 - `llm.image.enabled=false` 时完全跳过图片生成,Stage 2 也不再要求输出 `scene_card`
 
 ---
+
+### 使用 Codex 订阅
+
+两阶段文本和图片都可以选择 `codex_cli`，也可以与现有 API provider 混用：
+
+```yaml
+llm:
+  language: "简体中文"
+  stage1:
+    provider: "codex_cli"
+  stage2:
+    provider: "codex_cli"
+  image:
+    enabled: true
+    provider: "codex_cli"
+codex_cli:
+  executable: "/absolute/path/to/codex"
+  text_model: "gpt-6-astra"
+  reasoning_effort: "high"
+  timeout_seconds: 600
+  # codex_home: "/absolute/path/to/dropline/runtime/codex"
+```
+
+安装 Codex CLI 和 Image Gen 技能后，手动执行 `codex login`。如果配置了专用 `codex_home`，登录时也要指定同一目录，例如 `CODEX_HOME=/absolute/path/to/dropline/runtime/codex codex login`。未指定时使用进程的 `CODEX_HOME` 或 `~/.codex`。程序不会复制凭据或自动发起登录。Image Gen 技能从进程默认 Codex 目录的 `skills/.system/imagegen/SKILL.md` 读取，不随专用认证目录改变。
+
+适配器强制使用 ChatGPT 认证，移除 API key 环境变量覆盖，关闭无关工具、自动技能指令和 Codex 记忆，并传入本次任务指令和数据。**Codex 0.157.1 仍会读取所选 Codex 目录中的全局 `AGENTS.md`／`AGENTS.override.md`。** 如需隔离个人指令，应使用不含这些文件的专用目录，并在该目录下单独登录一次；仍可使用同一订阅。
+
+图片通过 Image Gen 技能的内置工具生成，不调用技能附带的 API 脚本。Python 根据本次会话 ID 读取唯一 PNG，校验位置、大小和文件头后交给现有流程归档。缺图、多图、文件异常、认证失效、额度不足、超时或无效模型结果都会使对应阶段失败，不自动回退到 API。文本和图片均消耗订阅额度；启用图片时，图片失败仍会阻止发信和记忆提交。
+
+首个 CLI 验证基线为 **0.157.1**。该版本的 `exec --json` 不返回图片产物事件，因此适配器依赖源码中的 [`generated_images/<thread-id>/*.png` 落盘约定](https://github.com/openai/codex/blob/rust-v0.157.1/codex-rs/ext/image-generation/src/artifact.rs)。升级 CLI 后应重跑以下验收。它会消耗合成文本和一张图片的订阅额度，使用临时角色和假的邮件客户端，**不会读取或发送真实邮件**：
+
+```bash
+DROPLINE_CODEX_LIVE=1 \
+DROPLINE_CODEX_EXECUTABLE=/absolute/path/to/codex \
+DROPLINE_CODEX_HOME=/absolute/path/to/dropline/runtime/codex \
+python -m pytest -q tests/test_codex_cli_live.py
+```
+
+省略 `DROPLINE_CODEX_HOME` 可测试当前默认登录目录。定时任务应使用 CLI 的绝对路径，并能访问同一个登录目录；交互终端调用成功不代表其他系统用户也能使用该登录态。
 
 ## 📘 CLI 参考
 

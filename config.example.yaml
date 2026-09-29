@@ -42,6 +42,16 @@ llm:
     enabled: true
     provider: "openai"
 
+# Optional subscription provider: set stage1/stage2/image.provider to "codex_cli".
+# Use an absolute executable path for scheduled jobs. No API key or image_model.
+codex_cli:
+  executable: "codex"
+  text_model: "gpt-6-astra"
+  reasoning_effort: "high"
+  timeout_seconds: 600
+  # Optional dedicated login directory; log in manually with the same CODEX_HOME.
+  # codex_home: "/absolute/path/to/dropline/runtime/codex"
+
 openai:
   api_key: "REPLACE_ME_OPENAI_API_KEY"
   text_model: "gpt-5.5"

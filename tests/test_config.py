@@ -6,12 +6,112 @@ from pathlib import Path
 
 import yaml
 
-from dropline.config import load_settings, validate_live_settings
+from dropline.config import CodexCLISettings, load_settings, validate_live_settings
 
 from tests.helpers import create_test_repo, load_test_settings
 
 
 class ConfigTests(unittest.TestCase):
+    def test_codex_cli_defaults_and_mixed_providers_need_no_cli_api_key_or_image_model(self) -> None:
+        for text_provider, image_provider in (
+            ("codex_cli", "codex_cli"), ("codex_cli", "openai"), ("openai", "codex_cli"),
+        ):
+            with self.subTest(text=text_provider, image=image_provider), tempfile.TemporaryDirectory() as tmp_dir:
+                root = Path(tmp_dir).resolve()
+                create_test_repo(root)
+                config_path = root / "config.yaml"
+                payload = yaml.safe_load(config_path.read_text(encoding="utf-8"))
+                payload["codex_cli"] = {}
+                payload["llm"]["stage1"]["provider"] = text_provider
+                payload["llm"]["stage2"]["provider"] = text_provider
+                payload["llm"]["image"]["provider"] = image_provider
+                if text_provider == image_provider == "codex_cli":
+                    for provider in ("openai", "gemini", "anthropic", "grok", "qwen", "deepseek", "glm", "doubao"):
+                        del payload[provider]
+                config_path.write_text(yaml.safe_dump(payload, allow_unicode=True), encoding="utf-8")
+
+                settings = load_settings(config_path)
+
+                self.assertEqual(settings.providers["codex_cli"], CodexCLISettings())
+                self.assertEqual(settings.providers["codex_cli"].text_model, "gpt-6-astra")
+                self.assertEqual(settings.providers["codex_cli"].executable, "codex")
+                self.assertEqual(settings.providers["codex_cli"].reasoning_effort, "high")
+                self.assertEqual(settings.providers["codex_cli"].timeout_seconds, 600)
+                self.assertIsNone(settings.providers["codex_cli"].codex_home)
+                validate_live_settings(settings)
+
+    def test_codex_cli_explicit_settings_and_reasoning_efforts(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            root = Path(tmp_dir).resolve()
+            create_test_repo(root)
+            config_path = root / "config.yaml"
+            payload = yaml.safe_load(config_path.read_text(encoding="utf-8"))
+            payload["llm"]["stage1"]["provider"] = "codex_cli"
+            for effort in ("none", "minimal", "low", "medium", "high", "xhigh"):
+                with self.subTest(effort=effort):
+                    payload["codex_cli"] = {
+                        "text_model": "custom-model", "executable": "/opt/bin/codex",
+                        "reasoning_effort": effort, "timeout_seconds": 120, "codex_home": "/tmp/codex-dropline",
+                    }
+                    config_path.write_text(yaml.safe_dump(payload, allow_unicode=True), encoding="utf-8")
+                    settings = load_settings(config_path)
+                    self.assertEqual(
+                        settings.providers["codex_cli"],
+                        CodexCLISettings("custom-model", "/opt/bin/codex", effort, 120, "/tmp/codex-dropline"),
+                    )
+                    validate_live_settings(settings)
+
+    def test_codex_cli_rejects_invalid_settings_only_when_selected(self) -> None:
+        cases = [("timeout_seconds", value) for value in (0, -1, True, 1.5, "600", None)]
+        cases += [(field, value) for field in ("text_model", "executable", "reasoning_effort")
+                  for value in ("", None, 3)]
+        cases.append(("reasoning_effort", "ultra"))
+        cases += [("codex_home", value) for value in ("", 3, ".", "relative/home", "~__dropline_no_such_user__/codex")]
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            root = Path(tmp_dir).resolve()
+            create_test_repo(root)
+            config_path = root / "config.yaml"
+            payload = yaml.safe_load(config_path.read_text(encoding="utf-8"))
+            for field, value in cases:
+                with self.subTest(field=field, value=value):
+                    payload["codex_cli"] = {field: value}
+                    payload["llm"]["stage1"]["provider"] = "codex_cli"
+                    config_path.write_text(yaml.safe_dump(payload, allow_unicode=True), encoding="utf-8")
+                    with self.assertRaisesRegex(ValueError, f"codex_cli.{field}"):
+                        load_settings(config_path)
+                    payload["llm"]["stage1"]["provider"] = "openai"
+                    config_path.write_text(yaml.safe_dump(payload, allow_unicode=True), encoding="utf-8")
+                    settings = load_settings(config_path)
+                    self.assertNotIn("codex_cli", settings.providers)
+                    validate_live_settings(settings)
+
+    def test_codex_cli_requires_selected_provider_mapping(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            root = Path(tmp_dir).resolve()
+            create_test_repo(root)
+            config_path = root / "config.yaml"
+            payload = yaml.safe_load(config_path.read_text(encoding="utf-8"))
+            payload["llm"]["stage1"]["provider"] = "codex_cli"
+            config_path.write_text(yaml.safe_dump(payload, allow_unicode=True), encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "codex_cli"):
+                load_settings(config_path)
+
+    def test_codex_cli_live_validation_preserves_placeholder_and_api_key_checks(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            root = Path(tmp_dir).resolve()
+            create_test_repo(root)
+            config_path = root / "config.yaml"
+            payload = yaml.safe_load(config_path.read_text(encoding="utf-8"))
+            payload["codex_cli"] = {"text_model": "REPLACE_ME_MODEL", "executable": "<codex>"}
+            payload["llm"]["stage1"]["provider"] = "codex_cli"
+            payload["openai"]["api_key"] = "REPLACE_ME_API_KEY"
+            config_path.write_text(yaml.safe_dump(payload, allow_unicode=True), encoding="utf-8")
+            with self.assertRaises(ValueError) as error:
+                validate_live_settings(load_settings(config_path))
+            for field in ("codex_cli.text_model", "codex_cli.executable", "openai.api_key"):
+                self.assertIn(field, str(error.exception))
+            self.assertNotIn("codex_cli.api_key", str(error.exception))
+
     def test_load_settings_reads_config_values_and_builds_document_paths(self) -> None:
         with tempfile.TemporaryDirectory() as tmp_dir:
             root = Path(tmp_dir).resolve()

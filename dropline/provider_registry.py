@@ -28,6 +28,13 @@ class ProviderSpec:
 
 
 PROVIDER_SPECS: dict[str, ProviderSpec] = {
+    "codex_cli": ProviderSpec(
+        name="codex_cli",
+        label="Codex CLI",
+        client_builder_path="dropline.codex_cli:CodexCLIClient",
+        capabilities=frozenset({TEXT_CAPABILITY, IMAGE_CAPABILITY}),
+        common_required_paths=("text_model", "executable"),
+    ),
     "openai": ProviderSpec(
         name="openai",
         label="OpenAI",
@@ -122,6 +129,8 @@ def ensure_provider_support(*, stage_name: str, provider: str, capability: str) 
 
 def get_provider_api_key(settings: Settings, provider: str) -> str:
     spec = get_provider_spec(provider)
+    if spec.name == "codex_cli":
+        raise ValueError("Codex CLI uses local login instead of an API key")
     provider_settings = settings.providers[spec.name]
     return provider_settings.api_key
 
@@ -136,6 +145,8 @@ def get_provider_image_model(settings: Settings, provider: str) -> str:
     spec = get_provider_spec(provider)
     if not spec.supports(IMAGE_CAPABILITY):
         raise ValueError(f"Unsupported image provider: {provider}")
+    if spec.name == "codex_cli":
+        raise ValueError("Codex CLI uses its image generation tool instead of an image model")
     provider_settings = settings.providers[spec.name]
     if not provider_settings.image_model:
         raise ValueError(f"Missing image model for provider: {provider}")

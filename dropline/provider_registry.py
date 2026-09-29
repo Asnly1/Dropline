@@ -28,6 +28,13 @@ class ProviderSpec:
 
 
 PROVIDER_SPECS: dict[str, ProviderSpec] = {
+    "antigravity_cli": ProviderSpec(
+        name="antigravity_cli",
+        label="Antigravity CLI",
+        client_builder_path="dropline.antigravity_cli:AntigravityCLIClient",
+        capabilities=frozenset({TEXT_CAPABILITY}),
+        common_required_paths=("text_model", "executable"),
+    ),
     "claude_cli": ProviderSpec(
         name="claude_cli",
         label="Claude CLI",
@@ -136,7 +143,7 @@ def ensure_provider_support(*, stage_name: str, provider: str, capability: str) 
 
 def get_provider_api_key(settings: Settings, provider: str) -> str:
     spec = get_provider_spec(provider)
-    if spec.name in {"codex_cli", "claude_cli"}:
+    if spec.name in {"codex_cli", "claude_cli", "antigravity_cli"}:
         raise ValueError(f"{spec.label} uses local login instead of an API key")
     provider_settings = settings.providers[spec.name]
     return provider_settings.api_key

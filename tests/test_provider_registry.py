@@ -5,7 +5,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import Mock, patch
 
-from dropline.config import ClaudeCLISettings, CodexCLISettings
+from dropline.config import AntigravityCLISettings, ClaudeCLISettings, CodexCLISettings
 from dropline.provider_registry import (
     IMAGE_CAPABILITY,
     TEXT_CAPABILITY,
@@ -42,6 +42,28 @@ class ProviderRegistryTests(unittest.TestCase):
                 self.assertIs(build_provider_client(settings, "claude_cli"), module.ClaudeCLIClient.return_value)
             import_module.assert_called_once_with("dropline.claude_cli")
             module.ClaudeCLIClient.assert_called_once_with(settings)
+
+    def test_antigravity_cli_supports_only_text_with_local_client_builder(self) -> None:
+        spec = get_provider_spec(" ANTIGRAVITY_CLI ")
+        self.assertTrue(spec.supports(TEXT_CAPABILITY))
+        self.assertFalse(spec.supports(IMAGE_CAPABILITY))
+        self.assertEqual(spec.required_paths(TEXT_CAPABILITY), ("text_model", "executable"))
+        self.assertEqual(spec.client_builder_path, "dropline.antigravity_cli:AntigravityCLIClient")
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            root = Path(tmp_dir).resolve()
+            create_test_repo(root)
+            settings = load_test_settings(root)
+            settings.providers["antigravity_cli"] = AntigravityCLISettings(text_model="custom-model")
+            self.assertEqual(get_provider_text_model(settings, "antigravity_cli"), "custom-model")
+            with self.assertRaisesRegex(ValueError, "local login"):
+                get_provider_api_key(settings, "antigravity_cli")
+            with self.assertRaisesRegex(ValueError, "Unsupported image provider"):
+                get_provider_image_model(settings, "antigravity_cli")
+            module = Mock()
+            with patch("dropline.provider_registry.import_module", return_value=module) as import_module:
+                self.assertIs(build_provider_client(settings, "antigravity_cli"), module.AntigravityCLIClient.return_value)
+            import_module.assert_called_once_with("dropline.antigravity_cli")
+            module.AntigravityCLIClient.assert_called_once_with(settings)
 
     def test_codex_cli_supports_both_capabilities_with_local_client_builder(self) -> None:
         spec = get_provider_spec(" CODEX_CLI ")

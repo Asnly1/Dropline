@@ -128,6 +128,13 @@ class ClaudeCLISettings:
 
 
 @dataclass(frozen=True, slots=True)
+class AntigravityCLISettings:
+    text_model: str = "gemini-3.8-flash-high"
+    executable: str = "agy"
+    timeout_seconds: int = 600
+
+
+@dataclass(frozen=True, slots=True)
 class LoggingConfig:
     level: str
 
@@ -158,7 +165,7 @@ class Settings:
     mail: MailConfig
     storage: StorageConfig
     llm: LLMConfig
-    providers: dict[str, ProviderSettings | CodexCLISettings | ClaudeCLISettings]
+    providers: dict[str, ProviderSettings | CodexCLISettings | ClaudeCLISettings | AntigravityCLISettings]
     logging: LoggingConfig
     documents: DocumentPaths
     active_profile: ActiveProfileContext | None
@@ -351,16 +358,17 @@ def _load_provider_settings(
     path: str,
     *,
     require_image_model: bool = False,
-) -> ProviderSettings | CodexCLISettings | ClaudeCLISettings:
-    if path == "claude_cli":
-        defaults = ClaudeCLISettings()
+) -> ProviderSettings | CodexCLISettings | ClaudeCLISettings | AntigravityCLISettings:
+    if path in {"claude_cli", "antigravity_cli"}:
+        settings_type = ClaudeCLISettings if path == "claude_cli" else AntigravityCLISettings
+        defaults = settings_type()
         payload = {
             "text_model": defaults.text_model,
             "executable": defaults.executable,
             "timeout_seconds": defaults.timeout_seconds,
             **payload,
         }
-        return ClaudeCLISettings(
+        return settings_type(
             text_model=_require_string(payload, "text_model", f"{path}.text_model"),
             executable=_require_string(payload, "executable", f"{path}.executable"),
             timeout_seconds=_require_positive_int(payload, "timeout_seconds", f"{path}.timeout_seconds"),
@@ -500,8 +508,8 @@ def _required_provider_capabilities(llm: LLMConfig) -> dict[str, str]:
 
 def _load_provider_settings_for_llm(
     payload: dict[str, Any], llm: LLMConfig,
-) -> dict[str, ProviderSettings | CodexCLISettings | ClaudeCLISettings]:
-    providers: dict[str, ProviderSettings | CodexCLISettings | ClaudeCLISettings] = {}
+) -> dict[str, ProviderSettings | CodexCLISettings | ClaudeCLISettings | AntigravityCLISettings]:
+    providers: dict[str, ProviderSettings | CodexCLISettings | ClaudeCLISettings | AntigravityCLISettings] = {}
     for provider_name, capability in _required_provider_capabilities(llm).items():
         spec = get_provider_spec(provider_name)
         provider_payload = _require_mapping(payload, spec.name)

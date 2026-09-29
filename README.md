@@ -17,6 +17,7 @@
 - 📬 **Real email communication** — IMAP/SMTP driven, not a chat window. All correspondence lives in your mailbox forever.
 - 👥 **Profile-first structure** — each `character × relationship` pair has its own prompts, memory, and archive.
 - 🧠 **Two-stage LLM pipeline** — Stage 1 understands the incoming letter and extracts candidate memories; Stage 2 writes the reply in character.
+- **Antigravity CLI support** — use your saved Google login for both text stages and character/relationship generation, without a model API key. See [setup and image limitations](#antigravity-cli-provider).
 - **Claude subscription support** — use Claude CLI for both text stages and character/relationship generation, without a model API key. See [setup](#claude-subscription-provider).
 - **Codex subscription support** — use your ChatGPT subscription through Codex CLI for text and the built-in Image Gen tool for pictures, without a model API key. See [setup](#codex-subscription-provider).
 - 🖼️ **Optional image generation** — Stage 2 produces a `scene_card` rendered by a separate image provider. Failures halt the run cleanly.
@@ -87,7 +88,7 @@ flowchart LR
 
 - Python `>= 3.12`
 - A mailbox (QQ / Gmail / 163 / etc.) with IMAP/SMTP app-password enabled — this becomes the **character's mailbox**
-- An API key for an LLM provider, Codex CLI with a ChatGPT subscription login, or Claude CLI with a Claude subscription login
+- An API key for an LLM provider, Codex CLI with a ChatGPT subscription login, Claude CLI with a Claude subscription login, or Antigravity CLI with a saved Google login
 
 ### Install
 
@@ -112,7 +113,7 @@ python3 -m pytest
 
 ### Configure
 
-Choose an API provider or follow the [Codex](#codex-subscription-provider) or [Claude](#claude-subscription-provider) subscription setup. All options still require the character mailbox's IMAP/SMTP credentials.
+Choose an API provider or follow the [Codex](#codex-subscription-provider), [Claude](#claude-subscription-provider), or [Antigravity CLI](#antigravity-cli-provider) setup. All options still require the character mailbox's IMAP/SMTP credentials.
 
 The repo ships with a placeholder `config.example.yaml` at the root. Copy and edit that file directly.
 
@@ -343,6 +344,7 @@ schtasks /Delete /TN "dropline" /F
 | OpenAI    | `gpt-5.5`                      | `gpt-image-2-2026-04-21`     |
 | Codex CLI | `gpt-6-astra`                  | Image Gen built-in tool     |
 | Claude CLI | `sonnet`                     | —                            |
+| Antigravity CLI | `gemini-3.8-flash-high`    | Not enabled in dropline; see below |
 | Gemini    | `gemini-3.1-pro-preview`       | `gemini-3-pro-image-preview` |
 | Anthropic | `claude-opus-4-8`              | —                            |
 | Grok      | `grok-4.20-0309-non-reasoning` | `grok-imagine-image-pro`     |
@@ -358,9 +360,44 @@ Config rules:
 - `llm.stage1.provider` / `llm.stage2.provider` choose the **text** provider
 - `llm.image.provider` chooses the **image** provider
 - You only need to configure the active `llm.stage1.provider`, `llm.stage2.provider`, and, when images are enabled, `llm.image.provider`
-- API providers need `api_key` and `text_model`; an active API image provider also needs `image_model`. Codex CLI and Claude CLI use their saved ChatGPT and Claude subscription logins instead.
+- API providers need `api_key` and `text_model`; an active API image provider also needs `image_model`. Codex CLI and Claude CLI use their saved ChatGPT and Claude subscription logins; Antigravity CLI uses its saved Google login.
 - Unused provider blocks may be deleted or left as placeholders. Missing `api_key` / model fields there will not block startup; fill them in when switching providers
 - When `llm.image.enabled=false`, image generation is skipped entirely and Stage 2 no longer needs to emit a `scene_card`
+
+### Antigravity CLI provider
+
+Use `antigravity_cli` for either or both text stages. Character and relationship generation also use Stage 2. This text-only configuration needs no model API key; mailbox IMAP/SMTP credentials are still required. Existing configurations are not switched automatically.
+
+```yaml
+llm:
+  language: "English"
+  stage1:
+    provider: "antigravity_cli"
+  stage2:
+    provider: "antigravity_cli"
+  image:
+    enabled: false
+antigravity_cli:
+  executable: "agy"
+  text_model: "gemini-3.8-flash-high"
+  timeout_seconds: 600
+```
+
+[Install Antigravity CLI](https://antigravity.google/docs/cli/install/), then run `agy` interactively and sign in with your Google account. Run `agy models` to list available model slugs. The adapter requires **1.2.13 or newer**; the verified baseline is **1.2.13**, with character/relationship generation and both text stages passing the synthetic acceptance check below. Use an absolute executable path for scheduled jobs, with access to the same saved login.
+
+Each call runs in a temporary workspace with a dedicated agent exposing only `finish`. `inheritCustomizations: false`, `excludeDefaultComponents: true`, and `--disable-slash-commands` prevent inherited customizations, default agent components, and slash/skill expansion. The adapter supplies the system prompt and JSON schema, rejects unexpected tool activity, removes API-key and alternate authentication environment overrides, and never starts login or falls back to an API provider. See the official [headless guide](https://antigravity.google/docs/cli/headless/) and [custom-agent isolation release notes](https://github.com/google-antigravity/antigravity-cli/releases/tag/1.2.1).
+
+Calls consume account quota and send mail, memory and character prompts to Google. Antigravity CLI itself saves conversations and logs; deleting dropline's temporary workspace does not delete those records. Authentication errors, quota limits, timeouts and invalid results fail the run.
+
+**Image status.** Antigravity CLI has a native `generate_image` tool backed by [Nano Banana 2](https://antigravity.google/docs/models/). On **2026-09-29**, tests with `agy 1.2.13` returned **500 INTERNAL** without an image across default and isolated agents, Flash and Pro reasoning models, streaming JSON with a schema, and plain `--print` without a schema. The cause remains unknown. Therefore dropline currently exposes `antigravity_cli` for text only and rejects it as an enabled image provider. To combine Antigravity text with pictures, set `llm.image.enabled: true` and `llm.image.provider: "codex_cli"`, then configure [Codex image generation](#codex-subscription-provider) separately.
+
+**Optional synthetic acceptance check.** This consumes account quota and covers character/relationship generation plus both text stages with synthetic mail and fake mail clients. It **never reads or sends real email**; real-mailbox validation has not been performed for this adapter. Run it after CLI upgrades:
+
+```bash
+DROPLINE_ANTIGRAVITY_LIVE=1 \
+DROPLINE_ANTIGRAVITY_EXECUTABLE=/absolute/path/to/agy \
+python -m pytest -q tests/test_antigravity_cli_live.py
+```
 
 ### Claude subscription provider
 

@@ -6,12 +6,93 @@ from pathlib import Path
 
 import yaml
 
-from dropline.config import ClaudeCLISettings, CodexCLISettings, load_settings, validate_live_settings
+from dropline.config import AntigravityCLISettings, ClaudeCLISettings, CodexCLISettings, load_settings, validate_live_settings
 
 from tests.helpers import create_test_repo, load_test_settings
 
 
 class ConfigTests(unittest.TestCase):
+    def test_antigravity_cli_defaults_and_explicit_settings_support_text_only_and_mixed_providers(self) -> None:
+        for image_provider in (None, "openai", "codex_cli"):
+            with self.subTest(image=image_provider), tempfile.TemporaryDirectory() as tmp_dir:
+                root = Path(tmp_dir).resolve()
+                create_test_repo(root)
+                config_path = root / "config.yaml"
+                payload = yaml.safe_load(config_path.read_text(encoding="utf-8"))
+                payload["llm"]["stage1"]["provider"] = "antigravity_cli"
+                payload["llm"]["stage2"]["provider"] = "antigravity_cli"
+                payload["llm"]["image"] = {"enabled": image_provider is not None}
+                if image_provider is not None:
+                    payload["llm"]["image"]["provider"] = image_provider
+                if image_provider == "codex_cli":
+                    payload["codex_cli"] = {}
+                if image_provider is None:
+                    for provider in ("openai", "gemini", "anthropic", "grok", "qwen", "deepseek", "glm", "doubao"):
+                        del payload[provider]
+                for raw_settings, expected in (
+                    ({}, AntigravityCLISettings("gemini-3.8-flash-high", "agy", 600)),
+                    ({"text_model": "custom-model", "executable": "/opt/bin/agy", "timeout_seconds": 120},
+                     AntigravityCLISettings("custom-model", "/opt/bin/agy", 120)),
+                ):
+                    payload["antigravity_cli"] = raw_settings
+                    config_path.write_text(yaml.safe_dump(payload, allow_unicode=True), encoding="utf-8")
+                    settings = load_settings(config_path)
+                    self.assertEqual(settings.providers["antigravity_cli"], expected)
+                    validate_live_settings(settings)
+
+    def test_antigravity_cli_rejects_invalid_settings_only_when_selected(self) -> None:
+        cases = [("timeout_seconds", value) for value in (0, -1, True, 1.5, "600", None)]
+        cases += [(field, value) for field in ("text_model", "executable") for value in ("", None, 3)]
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            root = Path(tmp_dir).resolve()
+            create_test_repo(root)
+            config_path = root / "config.yaml"
+            payload = yaml.safe_load(config_path.read_text(encoding="utf-8"))
+            for field, value in cases:
+                with self.subTest(field=field, value=value):
+                    payload["antigravity_cli"] = {field: value}
+                    payload["llm"]["stage1"]["provider"] = "antigravity_cli"
+                    config_path.write_text(yaml.safe_dump(payload, allow_unicode=True), encoding="utf-8")
+                    with self.assertRaisesRegex(ValueError, f"antigravity_cli.{field}"):
+                        load_settings(config_path)
+                    payload["llm"]["stage1"]["provider"] = "openai"
+                    config_path.write_text(yaml.safe_dump(payload, allow_unicode=True), encoding="utf-8")
+                    settings = load_settings(config_path)
+                    self.assertNotIn("antigravity_cli", settings.providers)
+                    validate_live_settings(settings)
+
+    def test_antigravity_cli_requires_mapping_and_rejects_image_selection(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            root = Path(tmp_dir).resolve()
+            create_test_repo(root)
+            config_path = root / "config.yaml"
+            payload = yaml.safe_load(config_path.read_text(encoding="utf-8"))
+            payload["llm"]["stage1"]["provider"] = "antigravity_cli"
+            config_path.write_text(yaml.safe_dump(payload, allow_unicode=True), encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "Missing mapping config for 'antigravity_cli'"):
+                load_settings(config_path)
+            payload["antigravity_cli"] = {}
+            payload["llm"]["image"]["provider"] = "antigravity_cli"
+            config_path.write_text(yaml.safe_dump(payload, allow_unicode=True), encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "Unsupported image provider for llm.image.provider"):
+                load_settings(config_path)
+
+    def test_antigravity_cli_live_validation_preserves_placeholder_and_api_key_checks(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            root = Path(tmp_dir).resolve()
+            create_test_repo(root)
+            config_path = root / "config.yaml"
+            payload = yaml.safe_load(config_path.read_text(encoding="utf-8"))
+            payload["antigravity_cli"] = {"text_model": "REPLACE_ME_MODEL", "executable": "<agy>"}
+            payload["llm"]["stage1"]["provider"] = "antigravity_cli"
+            payload["openai"]["api_key"] = "REPLACE_ME_API_KEY"
+            config_path.write_text(yaml.safe_dump(payload, allow_unicode=True), encoding="utf-8")
+            with self.assertRaises(ValueError) as error:
+                validate_live_settings(load_settings(config_path))
+            for field in ("antigravity_cli.text_model", "antigravity_cli.executable", "openai.api_key"):
+                self.assertIn(field, str(error.exception))
+            self.assertNotIn("antigravity_cli.api_key", str(error.exception))
+
     def test_claude_cli_defaults_and_explicit_settings_support_text_only_and_mixed_providers(self) -> None:
         for image_provider in (None, "openai", "codex_cli"):
             with self.subTest(image=image_provider), tempfile.TemporaryDirectory() as tmp_dir:

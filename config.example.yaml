@@ -59,6 +59,14 @@ claude_cli:
   text_model: "sonnet"
   timeout_seconds: 600
 
+# Optional text-only local-login provider: set stage1/stage2.provider to "antigravity_cli".
+# Set llm.image.enabled: false or use a separate image provider. Log in with agy first.
+# Use an absolute executable path for scheduled jobs. No API key is required.
+antigravity_cli:
+  executable: "agy"
+  text_model: "gemini-3.8-flash-high"
+  timeout_seconds: 600
+
 openai:
   api_key: "REPLACE_ME_OPENAI_API_KEY"
   text_model: "gpt-5.5"

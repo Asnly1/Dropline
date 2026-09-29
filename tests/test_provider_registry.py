@@ -5,7 +5,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import Mock, patch
 
-from dropline.config import CodexCLISettings
+from dropline.config import ClaudeCLISettings, CodexCLISettings
 from dropline.provider_registry import (
     IMAGE_CAPABILITY,
     TEXT_CAPABILITY,
@@ -21,6 +21,28 @@ from tests.helpers import create_test_repo, load_test_settings
 
 
 class ProviderRegistryTests(unittest.TestCase):
+    def test_claude_cli_supports_only_text_with_local_client_builder(self) -> None:
+        spec = get_provider_spec(" CLAUDE_CLI ")
+        self.assertTrue(spec.supports(TEXT_CAPABILITY))
+        self.assertFalse(spec.supports(IMAGE_CAPABILITY))
+        self.assertEqual(spec.required_paths(TEXT_CAPABILITY), ("text_model", "executable"))
+        self.assertEqual(spec.client_builder_path, "dropline.claude_cli:ClaudeCLIClient")
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            root = Path(tmp_dir).resolve()
+            create_test_repo(root)
+            settings = load_test_settings(root)
+            settings.providers["claude_cli"] = ClaudeCLISettings(text_model="opus")
+            self.assertEqual(get_provider_text_model(settings, "claude_cli"), "opus")
+            with self.assertRaisesRegex(ValueError, "local login"):
+                get_provider_api_key(settings, "claude_cli")
+            with self.assertRaisesRegex(ValueError, "Unsupported image provider"):
+                get_provider_image_model(settings, "claude_cli")
+            module = Mock()
+            with patch("dropline.provider_registry.import_module", return_value=module) as import_module:
+                self.assertIs(build_provider_client(settings, "claude_cli"), module.ClaudeCLIClient.return_value)
+            import_module.assert_called_once_with("dropline.claude_cli")
+            module.ClaudeCLIClient.assert_called_once_with(settings)
+
     def test_codex_cli_supports_both_capabilities_with_local_client_builder(self) -> None:
         spec = get_provider_spec(" CODEX_CLI ")
         for capability in (TEXT_CAPABILITY, IMAGE_CAPABILITY):

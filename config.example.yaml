@@ -52,6 +52,13 @@ codex_cli:
   # Optional dedicated login directory; log in manually with the same CODEX_HOME.
   # codex_home: "/absolute/path/to/dropline/runtime/codex"
 
+# Optional text-only subscription provider: set stage1/stage2.provider to "claude_cli".
+# Disable images or use a separate image provider. Log in with Claude CLI first.
+claude_cli:
+  executable: "claude"
+  text_model: "sonnet"
+  timeout_seconds: 600
+
 openai:
   api_key: "REPLACE_ME_OPENAI_API_KEY"
   text_model: "gpt-5.5"

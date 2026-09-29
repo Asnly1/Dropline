@@ -6,12 +6,93 @@ from pathlib import Path
 
 import yaml
 
-from dropline.config import CodexCLISettings, load_settings, validate_live_settings
+from dropline.config import ClaudeCLISettings, CodexCLISettings, load_settings, validate_live_settings
 
 from tests.helpers import create_test_repo, load_test_settings
 
 
 class ConfigTests(unittest.TestCase):
+    def test_claude_cli_defaults_and_explicit_settings_support_text_only_and_mixed_providers(self) -> None:
+        for image_provider in (None, "openai", "codex_cli"):
+            with self.subTest(image=image_provider), tempfile.TemporaryDirectory() as tmp_dir:
+                root = Path(tmp_dir).resolve()
+                create_test_repo(root)
+                config_path = root / "config.yaml"
+                payload = yaml.safe_load(config_path.read_text(encoding="utf-8"))
+                payload["llm"]["stage1"]["provider"] = "claude_cli"
+                payload["llm"]["stage2"]["provider"] = "claude_cli"
+                payload["llm"]["image"] = {"enabled": image_provider is not None}
+                if image_provider is not None:
+                    payload["llm"]["image"]["provider"] = image_provider
+                if image_provider == "codex_cli":
+                    payload["codex_cli"] = {}
+                if image_provider is None:
+                    for provider in ("openai", "gemini", "anthropic", "grok", "qwen", "deepseek", "glm", "doubao"):
+                        del payload[provider]
+                for raw_settings, expected in (
+                    ({}, ClaudeCLISettings("sonnet", "claude", 600)),
+                    ({"text_model": "opus", "executable": "/opt/bin/claude", "timeout_seconds": 120},
+                     ClaudeCLISettings("opus", "/opt/bin/claude", 120)),
+                ):
+                    payload["claude_cli"] = raw_settings
+                    config_path.write_text(yaml.safe_dump(payload, allow_unicode=True), encoding="utf-8")
+                    settings = load_settings(config_path)
+                    self.assertEqual(settings.providers["claude_cli"], expected)
+                    validate_live_settings(settings)
+
+    def test_claude_cli_rejects_invalid_settings_only_when_selected(self) -> None:
+        cases = [("timeout_seconds", value) for value in (0, -1, True, 1.5, "600", None)]
+        cases += [(field, value) for field in ("text_model", "executable") for value in ("", None, 3)]
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            root = Path(tmp_dir).resolve()
+            create_test_repo(root)
+            config_path = root / "config.yaml"
+            payload = yaml.safe_load(config_path.read_text(encoding="utf-8"))
+            for field, value in cases:
+                with self.subTest(field=field, value=value):
+                    payload["claude_cli"] = {field: value}
+                    payload["llm"]["stage1"]["provider"] = "claude_cli"
+                    config_path.write_text(yaml.safe_dump(payload, allow_unicode=True), encoding="utf-8")
+                    with self.assertRaisesRegex(ValueError, f"claude_cli.{field}"):
+                        load_settings(config_path)
+                    payload["llm"]["stage1"]["provider"] = "openai"
+                    config_path.write_text(yaml.safe_dump(payload, allow_unicode=True), encoding="utf-8")
+                    settings = load_settings(config_path)
+                    self.assertNotIn("claude_cli", settings.providers)
+                    validate_live_settings(settings)
+
+    def test_claude_cli_requires_mapping_and_rejects_image_selection(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            root = Path(tmp_dir).resolve()
+            create_test_repo(root)
+            config_path = root / "config.yaml"
+            payload = yaml.safe_load(config_path.read_text(encoding="utf-8"))
+            payload["llm"]["stage1"]["provider"] = "claude_cli"
+            config_path.write_text(yaml.safe_dump(payload, allow_unicode=True), encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "Missing mapping config for 'claude_cli'"):
+                load_settings(config_path)
+            payload["claude_cli"] = {}
+            payload["llm"]["image"]["provider"] = "claude_cli"
+            config_path.write_text(yaml.safe_dump(payload, allow_unicode=True), encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "Unsupported image provider for llm.image.provider"):
+                load_settings(config_path)
+
+    def test_claude_cli_live_validation_preserves_placeholder_and_api_key_checks(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            root = Path(tmp_dir).resolve()
+            create_test_repo(root)
+            config_path = root / "config.yaml"
+            payload = yaml.safe_load(config_path.read_text(encoding="utf-8"))
+            payload["claude_cli"] = {"text_model": "REPLACE_ME_MODEL", "executable": "<claude>"}
+            payload["llm"]["stage1"]["provider"] = "claude_cli"
+            payload["openai"]["api_key"] = "REPLACE_ME_API_KEY"
+            config_path.write_text(yaml.safe_dump(payload, allow_unicode=True), encoding="utf-8")
+            with self.assertRaises(ValueError) as error:
+                validate_live_settings(load_settings(config_path))
+            for field in ("claude_cli.text_model", "claude_cli.executable", "openai.api_key"):
+                self.assertIn(field, str(error.exception))
+            self.assertNotIn("claude_cli.api_key", str(error.exception))
+
     def test_codex_cli_defaults_and_mixed_providers_need_no_cli_api_key_or_image_model(self) -> None:
         for text_provider, image_provider in (
             ("codex_cli", "codex_cli"), ("codex_cli", "openai"), ("openai", "codex_cli"),

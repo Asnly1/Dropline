@@ -17,6 +17,7 @@
 - 📬 **Real email communication** — IMAP/SMTP driven, not a chat window. All correspondence lives in your mailbox forever.
 - 👥 **Profile-first structure** — each `character × relationship` pair has its own prompts, memory, and archive.
 - 🧠 **Two-stage LLM pipeline** — Stage 1 understands the incoming letter and extracts candidate memories; Stage 2 writes the reply in character.
+- **Claude subscription support** — use Claude CLI for both text stages and character/relationship generation, without a model API key. See [setup](#claude-subscription-provider).
 - **Codex subscription support** — use your ChatGPT subscription through Codex CLI for text and the built-in Image Gen tool for pictures, without a model API key. See [setup](#codex-subscription-provider).
 - 🖼️ **Optional image generation** — Stage 2 produces a `scene_card` rendered by a separate image provider. Failures halt the run cleanly.
 - ⏰ **Cross-platform scheduling** — one-command install for macOS `launchd` and Windows Task Scheduler.
@@ -86,7 +87,7 @@ flowchart LR
 
 - Python `>= 3.12`
 - A mailbox (QQ / Gmail / 163 / etc.) with IMAP/SMTP app-password enabled — this becomes the **character's mailbox**
-- An API key for an LLM provider, or Codex CLI with a ChatGPT subscription login
+- An API key for an LLM provider, Codex CLI with a ChatGPT subscription login, or Claude CLI with a Claude subscription login
 
 ### Install
 
@@ -111,7 +112,7 @@ python3 -m pytest
 
 ### Configure
 
-Choose an API provider or follow the [Codex subscription setup](#codex-subscription-provider). Both options still require the character mailbox's IMAP/SMTP credentials.
+Choose an API provider or follow the [Codex](#codex-subscription-provider) or [Claude](#claude-subscription-provider) subscription setup. All options still require the character mailbox's IMAP/SMTP credentials.
 
 The repo ships with a placeholder `config.example.yaml` at the root. Copy and edit that file directly.
 
@@ -341,6 +342,7 @@ schtasks /Delete /TN "dropline" /F
 | --------- | ------------------------------ | ---------------------------- |
 | OpenAI    | `gpt-5.5`                      | `gpt-image-2-2026-04-21`     |
 | Codex CLI | `gpt-6-astra`                  | Image Gen built-in tool     |
+| Claude CLI | `sonnet`                     | —                            |
 | Gemini    | `gemini-3.1-pro-preview`       | `gemini-3-pro-image-preview` |
 | Anthropic | `claude-opus-4-8`              | —                            |
 | Grok      | `grok-4.20-0309-non-reasoning` | `grok-imagine-image-pro`     |
@@ -356,9 +358,49 @@ Config rules:
 - `llm.stage1.provider` / `llm.stage2.provider` choose the **text** provider
 - `llm.image.provider` chooses the **image** provider
 - You only need to configure the active `llm.stage1.provider`, `llm.stage2.provider`, and, when images are enabled, `llm.image.provider`
-- API providers need `api_key` and `text_model`; an active API image provider also needs `image_model`. Codex CLI uses its saved ChatGPT login instead.
+- API providers need `api_key` and `text_model`; an active API image provider also needs `image_model`. Codex CLI and Claude CLI use their saved ChatGPT and Claude subscription logins instead.
 - Unused provider blocks may be deleted or left as placeholders. Missing `api_key` / model fields there will not block startup; fill them in when switching providers
 - When `llm.image.enabled=false`, image generation is skipped entirely and Stage 2 no longer needs to emit a `scene_card`
+
+### Claude subscription provider
+
+Use `claude_cli` for either or both text stages. Character and relationship generation use the Stage 2 provider too. The following text-only setup needs no model API key; mailbox IMAP/SMTP credentials are still required. Existing configurations are not switched automatically.
+
+```yaml
+llm:
+  language: "English"
+  stage1:
+    provider: "claude_cli"
+  stage2:
+    provider: "claude_cli"
+  image:
+    enabled: false
+claude_cli:
+  executable: "/absolute/path/to/claude"
+  text_model: "sonnet"
+  timeout_seconds: 600
+```
+
+Install Claude CLI and manually sign in with your Claude subscription, then check the saved login:
+
+```bash
+/absolute/path/to/claude auth login
+/absolute/path/to/claude auth status
+```
+
+The adapter uses the saved subscription login, removes API-key environment overrides, and never starts login or falls back to an API provider. Authentication errors, quota limits, timeouts and malformed responses fail the run. Text generation consumes subscription quota and sends mail, memory and character prompts to Claude. Use an absolute executable path for scheduled jobs, with access to the same saved login.
+
+`claude_cli` does not support image generation and is rejected as an enabled image provider. Keep images disabled for text-only mail, or select another supported image provider and configure its credentials separately.
+
+The verified CLI baseline is **2.1.284**: character/relationship generation and both text stages passed the synthetic acceptance check below. Calls run in a temporary working directory with tools disabled, a supplied system prompt and JSON schema, and no session persistence. Safe mode, empty setting sources and strict MCP configuration disable custom hooks, skills, memory and MCP integrations; administrator policy may still apply. See the official [CLI reference](https://code.claude.com/docs/en/cli-reference) and [headless usage guide](https://code.claude.com/docs/en/headless).
+
+**Optional synthetic acceptance check.** Run this after CLI upgrades. It consumes subscription quota, uses synthetic mail and fake mail clients, and **never reads or sends real email**:
+
+```bash
+DROPLINE_CLAUDE_LIVE=1 \
+DROPLINE_CLAUDE_EXECUTABLE=/absolute/path/to/claude \
+python -m pytest -q tests/test_claude_cli_live.py
+```
 
 ### Codex subscription provider
 

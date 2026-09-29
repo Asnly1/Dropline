@@ -17,6 +17,7 @@
 - 📬 **真实邮箱通信** — IMAP/SMTP 拉取和发送,不是临时聊天窗口,随时可翻阅邮件记录
 - 👥 **Profile-First 结构** — 每个"角色 × 关系"组合拥有独立的 prompt、记忆、归档
 - 🧠 **双阶段 LLM pipeline** — Stage 1 理解来信并提炼候选记忆,Stage 2 以角色口吻写回信
+- **Claude 订阅支持** — 通过 Claude CLI 使用已有 Claude 订阅完成两阶段文本及角色、关系生成，无需模型 API key。[配置说明](#使用-claude-订阅)
 - **Codex 订阅支持** — 通过 Codex CLI 使用已有 ChatGPT 订阅生成文本，并调用 Image Gen 内置工具生成配图，无需模型 API key。[配置说明](#使用-codex-订阅)
 - 🖼️ **可选图片生成** — Stage 2 产出 `scene_card`,由独立图片 provider 渲染,失败则整次运行中断
 - ⏰ **跨平台定时调度** — macOS `launchd` / Windows Task Scheduler 一键安装
@@ -86,7 +87,7 @@ flowchart LR
 
 - Python `>= 3.12`
 - 一个可开启 IMAP/SMTP 授权码的邮箱(QQ / Gmail / 163 等)作为**角色邮箱**
-- 一家 LLM provider 的 API key，或已使用 ChatGPT 订阅登录的 Codex CLI
+- 一家 LLM provider 的 API key，或已使用对应订阅登录的 Codex CLI / Claude CLI
 
 ### 安装
 
@@ -111,7 +112,7 @@ python3 -m pytest
 
 ### 配置
 
-可以选择 API provider，或按 [Codex 订阅配置](#使用-codex-订阅)接入。两种方式都需要配置角色邮箱的 IMAP/SMTP 凭据。
+可以选择 API provider，或按 [Codex 订阅配置](#使用-codex-订阅)、[Claude 订阅配置](#使用-claude-订阅)接入。各方式都需要配置角色邮箱的 IMAP/SMTP 凭据。
 
 仓库根目录自带一份占位符 `config.example.yaml`,复制并编辑它即可。
 
@@ -340,6 +341,7 @@ schtasks /Delete /TN "dropline" /F
 | --------------- | ------------------------------ | ---------------------------- |
 | OpenAI          | `gpt-5.5`                      | `gpt-image-2-2026-04-21`     |
 | Codex CLI       | `gpt-6-astra`                  | Image Gen 内置工具          |
+| Claude CLI      | `sonnet`                      | —                            |
 | Gemini          | `gemini-3.1-pro-preview`       | `gemini-3-pro-image-preview` |
 | Anthropic       | `claude-opus-4-8`              | —                            |
 | Grok            | `grok-4.20-0309-non-reasoning` | `grok-imagine-image-pro`     |
@@ -355,11 +357,51 @@ schtasks /Delete /TN "dropline" /F
 - `llm.stage1.provider` / `llm.stage2.provider` 决定**文本** provider
 - `llm.image.provider` 决定**图片** provider
 - 只需要配置当前 `llm.stage1.provider`、`llm.stage2.provider`,以及启用图片时的 `llm.image.provider`
-- API provider 需要 `api_key` 和 `text_model`；启用图片的 API provider 还需要 `image_model`。Codex CLI 使用已保存的 ChatGPT 登录态。
+- API provider 需要 `api_key` 和 `text_model`；启用图片的 API provider 还需要 `image_model`。Codex CLI 和 Claude CLI 分别使用已保存的 ChatGPT、Claude 订阅登录态。
 - 未使用 provider 块可以删除,也可以保留占位;缺 `api_key` / 模型字段不会阻塞启动,等切换 provider 时再补齐
 - `llm.image.enabled=false` 时完全跳过图片生成,Stage 2 也不再要求输出 `scene_card`
 
 ---
+
+### 使用 Claude 订阅
+
+任一或两个文本阶段都可以选择 `claude_cli`；角色与关系生成也使用 Stage 2 的 provider。以下纯文本配置无需模型 API key，但仍需配置邮箱的 IMAP/SMTP 凭据。现有配置不会自动切换。
+
+```yaml
+llm:
+  language: "简体中文"
+  stage1:
+    provider: "claude_cli"
+  stage2:
+    provider: "claude_cli"
+  image:
+    enabled: false
+claude_cli:
+  executable: "/absolute/path/to/claude"
+  text_model: "sonnet"
+  timeout_seconds: 600
+```
+
+安装 Claude CLI 后，手动使用 Claude 订阅登录并检查已保存的登录态：
+
+```bash
+/absolute/path/to/claude auth login
+/absolute/path/to/claude auth status
+```
+
+适配器使用已保存的订阅登录态，移除 API key 环境变量覆盖，不自动登录或回退到 API provider。认证失效、额度不足、超时或无效模型结果都会使运行失败。文本生成消耗订阅额度，来信、记忆和角色 prompt 仍会发送给 Claude。定时任务应使用 CLI 的绝对路径，并能访问同一个登录态。
+
+`claude_cli` 不支持图片生成，不能作为已启用的图片 provider。纯文本邮件保持关闭图片即可；需要图片时，可选择其他已支持的图片 provider 并单独配置其凭据。
+
+已验证的 CLI 基线为 **2.1.284**：角色、关系生成和两阶段文本均通过下方合成验收。调用在临时工作目录运行，禁用工具，传入系统提示词和 JSON schema，不持久化会话。安全模式、空设置来源和严格 MCP 配置禁用自定义 hooks、skills、记忆和 MCP 集成；管理员策略仍可能适用。详见官方 [CLI 参考](https://code.claude.com/docs/en/cli-reference)和[无界面运行指南](https://code.claude.com/docs/en/headless)。
+
+**可选的合成验收。** 升级 CLI 后可运行以下测试。它会消耗订阅额度，使用合成邮件和假的邮件客户端，**不会读取或发送真实邮件**：
+
+```bash
+DROPLINE_CLAUDE_LIVE=1 \
+DROPLINE_CLAUDE_EXECUTABLE=/absolute/path/to/claude \
+python -m pytest -q tests/test_claude_cli_live.py
+```
 
 ### 使用 Codex 订阅
 

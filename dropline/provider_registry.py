@@ -28,6 +28,13 @@ class ProviderSpec:
 
 
 PROVIDER_SPECS: dict[str, ProviderSpec] = {
+    "claude_cli": ProviderSpec(
+        name="claude_cli",
+        label="Claude CLI",
+        client_builder_path="dropline.claude_cli:ClaudeCLIClient",
+        capabilities=frozenset({TEXT_CAPABILITY}),
+        common_required_paths=("text_model", "executable"),
+    ),
     "codex_cli": ProviderSpec(
         name="codex_cli",
         label="Codex CLI",
@@ -129,8 +136,8 @@ def ensure_provider_support(*, stage_name: str, provider: str, capability: str) 
 
 def get_provider_api_key(settings: Settings, provider: str) -> str:
     spec = get_provider_spec(provider)
-    if spec.name == "codex_cli":
-        raise ValueError("Codex CLI uses local login instead of an API key")
+    if spec.name in {"codex_cli", "claude_cli"}:
+        raise ValueError(f"{spec.label} uses local login instead of an API key")
     provider_settings = settings.providers[spec.name]
     return provider_settings.api_key
 

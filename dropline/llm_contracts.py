@@ -4,7 +4,16 @@ from dataclasses import dataclass
 from typing import Any, Callable
 
 from .config import Settings
-from .models import CharacterProfileDraft, RelationshipProfileDraft, Stage1Result, Stage2Result
+from .memory_policy import memory_policy_text
+from .models import (
+    ACTIVE_ARC_ACTIONS,
+    CANDIDATE_MEMORY_DURABILITIES,
+    CANDIDATE_MEMORY_TYPES,
+    CharacterProfileDraft,
+    RelationshipProfileDraft,
+    Stage1Result,
+    Stage2Result,
+)
 from .provider_registry import get_provider_text_model
 
 
@@ -16,6 +25,8 @@ STAGE1_INSTRUCTIONS = (
     "你是虚拟人物邮件系统的 Stage 1 分析器。"
     "只做来信理解和候选记忆提取。"
     "禁止写正文、禁止扩展世界观、禁止把一次性情绪直接晋升为长期人格结论。"
+    "每条候选记忆的 source_message_id 必须原样引用本批 inbound_messages 中一封真实来信的 message_id；不得引用历史邮件或捏造来源。"
+    "没有本批来信时，candidate_memories 必须为空数组。"
     "必须输出 JSON。"
 )
 
@@ -23,13 +34,15 @@ STAGE1_INSTRUCTIONS_ENGLISH = (
     "You are the Stage 1 analyzer for a fictional character email system. "
     "Only understand inbound mail and extract candidate memories. "
     "Do not write the reply body, expand the world state, or promote one-off emotions into long-term personality conclusions. "
+    "Each candidate's source_message_id must exactly copy the message_id of one real email in this batch's inbound_messages; never cite historical mail or invent a source. "
+    "If this batch has no inbound mail, candidate_memories must be an empty array. "
     "You must output JSON."
 )
 
 STAGE2_INSTRUCTIONS = (
     "你是虚拟人物邮件系统的 Stage 2 写作者。"
     "必须保持角色一致、聚焦一件主事、生成完整回信、character_episode、active_arc_update_suggestion 和 scene_card。"
-    "输入里的 user_profile、relationship_memory、active_arc 是长期记忆：user_profile 放用户的稳定事实、稳定偏好与长期目标；relationship_memory 放你与用户之间的称呼、约定、共同梗与未完的话头；active_arc 是最多 1~2 条仍在推进的连续主线，由 active_arc_update_suggestion 决定保持、更新或归档。"
+    "输入里的 user_profile、relationship_memory、active_arc 是长期记忆：user_profile 放用户的稳定事实、稳定偏好与长期目标；relationship_memory 放你与用户之间的称呼、约定、共同梗与未完的话头；active_arc 是仍在推进的连续主线，由 active_arc_update_suggestion 决定保持、更新或归档。"
     "图片场景只能由 scene_card 承载，不要把正文细节随意外延。"
     "scene_card 必须包含明确的 visual_style，且要与角色类型一致，例如二次元角色应偏二次元插画，现实人物应偏三次元写实。"
     "如果输入包含 recent_scene_cards，它们代表最近已经生成过的图片场景；新的 scene_card 必须主动避开与这些记录高度相似的地点、时段、动作、关键物件和镜头距离。"
@@ -42,7 +55,7 @@ STAGE2_INSTRUCTIONS_ENGLISH = (
     "You are the Stage 2 writer for a fictional character email system. "
     "You must preserve character consistency, focus on one main matter, and produce a complete reply, "
     "character_episode, active_arc_update_suggestion, and scene_card. "
-    "In the input, user_profile, relationship_memory, and active_arc are long-term memory: user_profile holds the user's stable facts, stable preferences, and long-term goals; relationship_memory holds the names, agreements, shared jokes, and open threads between you and the user; active_arc holds at most 1-2 ongoing storylines that you maintain via active_arc_update_suggestion (keep, update, or archive). "
+    "In the input, user_profile, relationship_memory, and active_arc are long-term memory: user_profile holds the user's stable facts, stable preferences, and long-term goals; relationship_memory holds the names, agreements, shared jokes, and open threads between you and the user; active_arc holds ongoing storylines that you maintain via active_arc_update_suggestion (keep, update, or archive). "
     "Image scene details must be carried only by scene_card; do not casually extend body details into the image. "
     "scene_card must include a clear visual_style matched to the character type; for example, anime characters should lean "
     "toward anime illustration, and real people should lean toward live-action realism. "
@@ -56,7 +69,7 @@ STAGE2_INSTRUCTIONS_ENGLISH = (
 STAGE2_TEXT_ONLY_INSTRUCTIONS = (
     "你是虚拟人物邮件系统的 Stage 2 写作者。"
     "必须保持角色一致、聚焦一件主事、生成完整回信、character_episode 和 active_arc_update_suggestion。"
-    "输入里的 user_profile、relationship_memory、active_arc 是长期记忆：user_profile 放用户的稳定事实、稳定偏好与长期目标；relationship_memory 放你与用户之间的称呼、约定、共同梗与未完的话头；active_arc 是最多 1~2 条仍在推进的连续主线，由 active_arc_update_suggestion 决定保持、更新或归档。"
+    "输入里的 user_profile、relationship_memory、active_arc 是长期记忆：user_profile 放用户的稳定事实、稳定偏好与长期目标；relationship_memory 放你与用户之间的称呼、约定、共同梗与未完的话头；active_arc 是仍在推进的连续主线，由 active_arc_update_suggestion 决定保持、更新或归档。"
     "当前图片生成功能已关闭，不要输出 scene_card，不要为图片额外设计画面描述。"
     "必须输出 JSON。"
 )
@@ -65,7 +78,7 @@ STAGE2_TEXT_ONLY_INSTRUCTIONS_ENGLISH = (
     "You are the Stage 2 writer for a fictional character email system. "
     "You must preserve character consistency, focus on one main matter, and produce a complete reply, "
     "character_episode, and active_arc_update_suggestion. "
-    "In the input, user_profile, relationship_memory, and active_arc are long-term memory: user_profile holds the user's stable facts, stable preferences, and long-term goals; relationship_memory holds the names, agreements, shared jokes, and open threads between you and the user; active_arc holds at most 1-2 ongoing storylines that you maintain via active_arc_update_suggestion (keep, update, or archive). "
+    "In the input, user_profile, relationship_memory, and active_arc are long-term memory: user_profile holds the user's stable facts, stable preferences, and long-term goals; relationship_memory holds the names, agreements, shared jokes, and open threads between you and the user; active_arc holds ongoing storylines that you maintain via active_arc_update_suggestion (keep, update, or archive). "
     "Image generation is currently disabled; do not output scene_card and do not design extra image descriptions. "
     "You must output JSON."
 )
@@ -155,6 +168,7 @@ STAGE1_RESPONSE_SCHEMA = {
                     "confidence",
                     "durability",
                     "evidence",
+                    "source_message_id",
                     "why_it_matters",
                     "source_date",
                 ],
@@ -162,11 +176,12 @@ STAGE1_RESPONSE_SCHEMA = {
                     "content": {"type": "string"},
                     "type": {
                         "type": "string",
-                        "enum": ["user_profile", "relationship_memory", "active_arc", "user_episode", "discard"],
+                        "enum": sorted(CANDIDATE_MEMORY_TYPES),
                     },
                     "confidence": {"type": "number"},
-                    "durability": {"type": "string", "enum": ["transient", "short", "stable"]},
+                    "durability": {"type": "string", "enum": sorted(CANDIDATE_MEMORY_DURABILITIES)},
                     "evidence": {"type": "string"},
+                    "source_message_id": {"type": "string", "minLength": 1},
                     "why_it_matters": {"type": "string"},
                     "source_date": {"type": "string"},
                 },
@@ -215,7 +230,7 @@ def build_stage2_response_schema(*, require_scene_card: bool) -> dict[str, Any]:
                 "additionalProperties": False,
                 "required": ["action", "content"],
                 "properties": {
-                    "action": {"type": "string", "enum": ["none", "keep", "update", "archive"]},
+                    "action": {"type": "string", "enum": sorted(ACTIVE_ARC_ACTIONS)},
                     "content": {"type": "string"},
                 },
             },
@@ -408,10 +423,13 @@ class StructuredTaskSpec:
     parse_result: Callable[[dict[str, Any]], Any]
 
     def instructions_for(self, settings: Settings) -> str:
-        return self.instructions_by_language.get(
+        instructions = self.instructions_by_language.get(
             settings.llm.language,
             self.instructions_by_language[CHINESE_OUTPUT_LANGUAGE],
         )
+        if self.schema_name in {"stage1_result", "stage2_result"}:
+            instructions += "\n" + memory_policy_text(settings.llm.language)
+        return instructions
 
 
 def _stage1_model(settings: Settings) -> str:

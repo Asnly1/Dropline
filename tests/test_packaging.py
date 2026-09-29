@@ -11,4 +11,4 @@ def test_pyproject_exposes_cli_script_and_test_extras() -> None:
     assert payload["project"]["scripts"]["dropline"] == "dropline.cli:main"
     optional_dependencies = payload["project"]["optional-dependencies"]
     assert optional_dependencies["test"] == ["pytest"]
-    assert set(optional_dependencies["dev"]) == {"pytest", "ruff"}
+    assert set(optional_dependencies["dev"]) == {"pytest", "ruff==0.16.9"}

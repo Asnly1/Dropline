@@ -11,6 +11,7 @@ from .scheduler_support import (
     build_scheduler_paths,
     normalize_scheduler_task_name,
     remove_file_if_exists,
+    resolve_python_executable,
     run_best_effort_uninstall_command,
 )
 
@@ -86,7 +87,7 @@ def install_launchd_job(
     paths = build_launchd_paths(repo_root, safe_label)
     payload = build_launchd_plist(
         label=safe_label,
-        python_executable=str(Path(python_executable).resolve()),
+        python_executable=resolve_python_executable(python_executable),
         repo_root=repo_root,
         config_path=config_path,
         interval_seconds=interval_minutes * 60,

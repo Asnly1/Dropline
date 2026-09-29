@@ -159,10 +159,6 @@ def profiles_root(repo_root: Path) -> Path:
     return repo_root / "profiles"
 
 
-def docs_root(repo_root: Path) -> Path:
-    return repo_root / "docs"
-
-
 def active_profile_path(repo_root: Path) -> Path:
     return profiles_root(repo_root) / ACTIVE_PROFILE_FILENAME
 

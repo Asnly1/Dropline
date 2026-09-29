@@ -35,19 +35,20 @@ flowchart TD
     B --> C[IMAP: fetch new mail]
     C --> D[Normalize inbound content]
     D --> E[Stage 1 LLM<br/>understand + candidate memories]
-    E --> F[Code promotes entries into memory/]
+    E --> F[Archive candidate memories]
     F --> G[Stage 2 LLM<br/>compose in-character reply]
     G -->|image.enabled=true| H[Image generation]
     G -->|false| I[Skip image]
     H --> J[SMTP: send]
     I --> J
-    J --> K[Archive: archive/ + state.db]
+    J --> K[Commit memory + episodes<br/>Complete batch in state.db]
 ```
 
 Key design choices:
 
 - **LLM proposes, code decides** — Stage 1 only emits _candidate_ memories. The decision of what gets written, and to which file, is made by local code following [docs/memory_promotion_rules.en.md](docs/memory_promotion_rules.en.md).
 - **Image is a hard gate** — if image generation is enabled and fails, the run aborts and memory stays untouched.
+- **Recover before new work** — an unfinished outbound batch is resumed before checking for new mail. Generation and SMTP failures leave memory unchanged; after confirmed delivery, interrupted memory writes resume from the stored batch without generating another reply.
 - **Everything is archived** — inputs, Stage 1/2 outputs, and the generated image for each run are saved under `archive/YYYY-MM-DD/run-*/`.
 
 > 📬 **See a real run:** [**examples/conversation_keqing.en.md**](examples/conversation_keqing.en.md) walks through Keqing's `init-once` opening letter and the first round of back-and-forth — with the real generated images, and a collapsible look at the Stage 1 memory candidates behind each reply. ([中文版](examples/conversation_keqing.cn.md))
@@ -289,6 +290,8 @@ schedule:
 ```
 
 Each day the actual send time is **randomized within the window** (stable per date), so the character doesn't always write at the same minute.
+
+The window must be at least one `check_every_minutes` interval long. Random targets leave one interval before the deadline so a normally running periodic check can reach them. Sleep or delayed OS wakeups can still miss a window.
 
 Schedule windows may cross midnight. Example:
 

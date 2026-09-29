@@ -6,7 +6,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Callable
 
-from .config import Settings, load_settings, resolve_repo_root_from_config
+from .config import load_settings, resolve_repo_root_from_config
 from .documents import read_optional_text
 from .llm import build_profile_generation_client
 from .llm_contracts import CHINESE_OUTPUT_LANGUAGE, ENGLISH_OUTPUT_LANGUAGE
@@ -203,13 +203,6 @@ def _relationship_name_from_input(name: str | None, relationship: str) -> str:
         return name.strip()
     collapsed = " ".join(relationship.split())
     return collapsed[:24] or "relationship"
-
-
-def _configure_logging(settings: Settings) -> None:
-    logging.basicConfig(
-        level=getattr(logging, settings.logging.level.upper(), logging.INFO),
-        format="%(asctime)s %(levelname)s %(name)s: %(message)s",
-    )
 
 
 def _log_profile_step(profile_label: str, step: int, total: int, message: str, **fields: object) -> None:

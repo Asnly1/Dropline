@@ -308,6 +308,7 @@ def _validate_positive_limit_args(args: argparse.Namespace) -> None:
 
 
 YES_OPTION = OptionSpec(("--yes",), "yes", "Skip interactive confirmation", default=False, action="store_true")
+CONFIG_OPTION = OptionSpec(("--config",), "config", "Path to config.yaml", default="config.yaml", metavar="PATH")
 
 
 COMMAND_SPECS = (
@@ -316,7 +317,7 @@ COMMAND_SPECS = (
         help="List character, relationship, and session profiles.",
         handler=_handle_list,
         options=(
-            OptionSpec(("--config",), "config", "Path to config.yaml", default="config.yaml", metavar="PATH"),
+            CONFIG_OPTION,
         ),
     ),
     CommandSpec(
@@ -324,7 +325,7 @@ COMMAND_SPECS = (
         help="Show the currently selected character and relationship.",
         handler=_handle_show_active,
         options=(
-            OptionSpec(("--config",), "config", "Path to config.yaml", default="config.yaml", metavar="PATH"),
+            CONFIG_OPTION,
         ),
     ),
     CommandSpec(
@@ -332,7 +333,7 @@ COMMAND_SPECS = (
         help="Show unconsumed inbound mail for the active or specified session.",
         handler=_handle_show_inbox,
         options=(
-            OptionSpec(("--config",), "config", "Path to config.yaml", default="config.yaml", metavar="PATH"),
+            CONFIG_OPTION,
             OptionSpec(
                 ("--character",),
                 "character",
@@ -358,7 +359,7 @@ COMMAND_SPECS = (
         help="Show recent outbound mail for the active or specified session.",
         handler=_handle_show_outbox,
         options=(
-            OptionSpec(("--config",), "config", "Path to config.yaml", default="config.yaml", metavar="PATH"),
+            CONFIG_OPTION,
             OptionSpec(
                 ("--character",),
                 "character",
@@ -384,7 +385,7 @@ COMMAND_SPECS = (
         help="Generate a character profile with the stage2 model.",
         handler=_handle_generate_character,
         options=(
-            OptionSpec(("--config",), "config", "Path to config.yaml", default="config.yaml", metavar="PATH"),
+            CONFIG_OPTION,
             OptionSpec(("--character",), "character", "Character name", prompt="Character name", required=True, metavar="NAME"),
             OptionSpec(
                 ("--work",),
@@ -401,7 +402,7 @@ COMMAND_SPECS = (
         help="Generate a relationship profile under an existing character.",
         handler=_handle_generate_relationship,
         options=(
-            OptionSpec(("--config",), "config", "Path to config.yaml", default="config.yaml", metavar="PATH"),
+            CONFIG_OPTION,
             OptionSpec(
                 ("--character",),
                 "character",
@@ -435,7 +436,7 @@ COMMAND_SPECS = (
         help="Select the active character and relationship session.",
         handler=_handle_select,
         options=(
-            OptionSpec(("--config",), "config", "Path to config.yaml", default="config.yaml", metavar="PATH"),
+            CONFIG_OPTION,
             OptionSpec(
                 ("--character",),
                 "character",
@@ -463,7 +464,7 @@ COMMAND_SPECS = (
         help="Delete a session and all of its scoped state.",
         handler=_handle_delete_session,
         options=(
-            OptionSpec(("--config",), "config", "Path to config.yaml", default="config.yaml", metavar="PATH"),
+            CONFIG_OPTION,
             OptionSpec(
                 ("--character",),
                 "character",
@@ -493,7 +494,7 @@ COMMAND_SPECS = (
         help="Delete one inbound message or clear the current session inbox.",
         handler=_handle_delete_inbound,
         options=(
-            OptionSpec(("--config",), "config", "Path to config.yaml", default="config.yaml", metavar="PATH"),
+            CONFIG_OPTION,
             OptionSpec(
                 ("--character",),
                 "character",
@@ -526,7 +527,7 @@ COMMAND_SPECS = (
         help="Delete one outbound message or clear the current session outbox.",
         handler=_handle_delete_outbound,
         options=(
-            OptionSpec(("--config",), "config", "Path to config.yaml", default="config.yaml", metavar="PATH"),
+            CONFIG_OPTION,
             OptionSpec(
                 ("--character",),
                 "character",
@@ -559,7 +560,7 @@ COMMAND_SPECS = (
         help="Initialize SQLite state and memory files for the active profile.",
         handler=_handle_init_state,
         options=(
-            OptionSpec(("--config",), "config", "Path to config.yaml", default="config.yaml", metavar="PATH"),
+            CONFIG_OPTION,
         ),
     ),
     CommandSpec(
@@ -567,7 +568,7 @@ COMMAND_SPECS = (
         help="Run the virtual-character mail pipeline once.",
         handler=_handle_run_once,
         options=(
-            OptionSpec(("--config",), "config", "Path to config.yaml", default="config.yaml", metavar="PATH"),
+            CONFIG_OPTION,
         ),
     ),
     CommandSpec(
@@ -575,7 +576,7 @@ COMMAND_SPECS = (
         help="Run a single scheduler tick.",
         handler=_handle_scheduler_tick,
         options=(
-            OptionSpec(("--config",), "config", "Path to config.yaml", default="config.yaml", metavar="PATH"),
+            CONFIG_OPTION,
         ),
     ),
     CommandSpec(
@@ -583,7 +584,7 @@ COMMAND_SPECS = (
         help="Mark stale running runs as failed for the active session.",
         handler=_handle_mark_stale_runs_failed,
         options=(
-            OptionSpec(("--config",), "config", "Path to config.yaml", default="config.yaml", metavar="PATH"),
+            CONFIG_OPTION,
             OptionSpec(
                 ("--older-than-days",),
                 "older_than_days",
@@ -606,7 +607,7 @@ COMMAND_SPECS = (
         help="Install the scheduler job for macOS or Windows.",
         handler=_handle_install_scheduler,
         options=(
-            OptionSpec(("--config",), "config", "Path to config.yaml", default="config.yaml", metavar="PATH"),
+            CONFIG_OPTION,
             OptionSpec(
                 ("--task-name",),
                 "task_name",
@@ -631,7 +632,7 @@ COMMAND_SPECS = (
         help="Uninstall the scheduler job for macOS or Windows.",
         handler=_handle_uninstall_scheduler,
         options=(
-            OptionSpec(("--config",), "config", "Path to config.yaml", default="config.yaml", metavar="PATH"),
+            CONFIG_OPTION,
             OptionSpec(
                 ("--task-name",),
                 "task_name",
@@ -648,7 +649,7 @@ COMMAND_SPECS = (
         help="Delete local runtime state and rebuild the active session.",
         handler=_handle_reset_dev_state,
         options=(
-            OptionSpec(("--config",), "config", "Path to config.yaml", default="config.yaml", metavar="PATH"),
+            CONFIG_OPTION,
             OptionSpec(
                 ("--task-name",),
                 "task_name",
@@ -866,6 +867,16 @@ def execute_command(
         return 1
 
 
+def _split_command_line(line: str) -> list[str]:
+    if sys.platform != "win32":
+        return shlex.split(line)
+    lexer = shlex.shlex(line, posix=True)
+    lexer.whitespace_split = True
+    lexer.commenters = ""
+    lexer.escape = ""
+    return list(lexer)
+
+
 def run_repl(*, input_fn: PromptFn = _interactive_input, output: TextIO | None = None) -> int:
     output = output or sys.stdout
     print("dropline interactive CLI. Type `help` to list commands, `exit` to quit.", file=output)
@@ -881,7 +892,7 @@ def run_repl(*, input_fn: PromptFn = _interactive_input, output: TextIO | None =
         if line in {"exit", "quit"}:
             return 0
         try:
-            argv = shlex.split(line)
+            argv = _split_command_line(line)
         except ValueError as exc:
             print(f"Input error: {exc}", file=output)
             continue

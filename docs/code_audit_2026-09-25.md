@@ -2,6 +2,8 @@
 
 审查日期：2026-09-25。代码基线：`b3b9840`（审查开始时工作区干净）。
 
+> 2026-09-29 更新：以下 14 项及 `CONFIG_OPTION` 已实施，验证结果见 [整改记录](audit_fixes_2026-09-29.md)。本文保留审查时证据，代码行号对应审查基线。用户随后确认无旧数据，不需要历史格式兼容；角色新主线门槛确定为连续 2 天。
+
 本次派遣四个 **GPT-6 Astra、reasoning effort=high** 子代理，分别审查核心流水线、外围入口、唯一真源、精简重构。主线程核查关键调用链、重跑功能复现、执行全量测试并合并重复发现。范围包括 `dropline/`、`tests/`、README、中英文规则文档、示例配置、打包配置及 CI。
 
 本次只交付审查报告和离线复现脚本，未修复生产代码。没有连接真实 IMAP/SMTP、调用真实 LLM/图片服务、安装系统调度任务或操作用户现有会话。Windows 项检查了生成代码与解析行为，未在 Windows 主机运行；外部供应商当前接口兼容性不在已验证结论内。
@@ -221,7 +223,7 @@ Schema 声明 `possible_needs`、`open_loops` 为字符串数组，但 parser �
 
 全仓引用检索支持上述结论，但不能证明用户仓外没有直接导入。删除时仅清理因此无用的导入，运行现有 pipeline/profile/memory 测试及 lint。
 
-**必须保留：** [memory.py:362](/Users/hovsco/Documents/Personal_Project/dropline/dropline/memory.py:362) 对旧 `payload` 文件的读取兼容。旧类未被调用，不等于旧数据不存在。
+**审查时建议保留、后续已撤销：** 用户于 2026-09-29 确认没有旧数据，因此整改删除旧 `payload` 文件读取兼容及缺失冲突日期的回填逻辑。
 
 可顺手处理、未另计主要问题：`cli.py` 中同一个 `--config` 选项约 17 处重复，可仿照已有 `YES_OPTION` 定义一个不可变 `CONFIG_OPTION`。保持各命令选项顺序，不增加工厂或新命令框架。
 
@@ -237,21 +239,14 @@ Schema 声明 `possible_needs`、`open_loops` 为字符串数组，但 parser �
 
 ## 7. 可重跑证据
 
-下面两个脚本保留了此次核心故障复现。它们**验证当前缺陷存在，不是修复后的正确性测试**；后续修复时应把对应情形迁入测试并反转预期。全部使用临时目录与假客户端，入口脚本会创建临时 venv，但不安装系统定时任务。
-
-- [repro_pipeline.py](/Users/hovsco/Documents/Personal_Project/dropline/docs/audit-2026-09-25/repro_pipeline.py)：F1、F2、F3、F5、S1 的日期计数证据。
-- [repro_entrypoints.py](/Users/hovsco/Documents/Personal_Project/dropline/docs/audit-2026-09-25/repro_entrypoints.py)：F7、F8、F9；venv 复现使用 macOS/POSIX 的 `bin/python` 路径。
-
-在仓库根目录、已安装项目测试依赖的 Python 3.12+ 环境执行：
+原缺陷复现脚本已迁入正式回归测试并删除，避免继续断言缺陷存在。需要回看原始证据时，可从审查提交 `5f122fd` 中取出 `docs/audit-2026-09-25/`。当前版本在已安装项目开发依赖的 Python 3.12/3.13 环境执行：
 
 ```sh
-PYTHONPATH=. python docs/audit-2026-09-25/repro_pipeline.py
-PYTHONPATH=. python docs/audit-2026-09-25/repro_entrypoints.py
 python -m pytest -q
-python -m ruff check --isolated --select E4,E7,E9,F dropline tests
+python -m ruff check dropline tests
 ```
 
-F4、F6、S2 的最小输入和预期结果已在各项正文给出；R1/R2 的候选方案由精简审查子代理离线验证。未把没有复现或调用链支撑的并发猜测、外部 API 猜测列为确认缺陷。
+具体测试文件与结果见整改记录。未把没有复现或调用链支撑的并发猜测、外部 API 猜测列为确认缺陷。
 
 ## 8. 没有判定为唯一真源违规的内容
 

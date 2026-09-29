@@ -78,5 +78,5 @@ def resolve_python_executable(python_executable: str) -> str:
         resolved = shutil.which(value)
         if resolved is None:
             raise ValueError(f"Python executable not found on PATH: {value}")
-        return resolved
-    return str(Path(value).expanduser().resolve())
+        value = resolved
+    return str(Path(value).expanduser().absolute())

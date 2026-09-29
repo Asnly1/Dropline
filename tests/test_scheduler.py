@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import tempfile
 import unittest
+from dataclasses import replace
 from datetime import datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
@@ -45,6 +46,30 @@ def _write_schedule_window(root: Path, *, window_start: str, window_end: str) ->
 
 
 class SchedulerTests(unittest.TestCase):
+    def test_latest_cross_midnight_target_is_reached_with_different_tick_phases(self) -> None:
+        for phase_minutes in (0, 15, 29):
+            with self.subTest(phase_minutes=phase_minutes), tempfile.TemporaryDirectory() as tmp_dir:
+                root = Path(tmp_dir)
+                create_test_repo(root)
+                settings = load_test_settings(root)
+                settings = replace(settings, schedule=replace(settings.schedule,
+                                   window_start="22:00", window_end="01:00", check_every_minutes=30))
+                store = StateStore(settings)
+                pipeline = _FakePipeline(store, RunOutcome(True, "run-phase", "initiative", "batch-phase"))
+                picked_at = datetime(2026, 4, 19, 12, tzinfo=ZoneInfo(settings.project.timezone))
+                window_end = datetime(2026, 4, 20, 1, tzinfo=picked_at.tzinfo)
+                with patch("dropline.scheduler.random.Random") as random_class:
+                    random_class.return_value.randint.side_effect = lambda lower, upper: upper
+                    run_scheduler_tick(settings, pipeline, now=picked_at)
+                target = datetime.fromisoformat(store.get_kv(TARGET_SEND_TIME_KEY))
+                self.assertEqual(target, window_end - timedelta(minutes=30))
+                tick = picked_at.replace(hour=22, minute=phase_minutes, second=30)
+                while tick <= window_end:
+                    run_scheduler_tick(settings, pipeline, now=tick)
+                    tick += timedelta(minutes=30)
+                self.assertEqual(pipeline.run_count, 1)
+                self.assertLessEqual(datetime.fromisoformat(store.get_kv(SENT_TIME_KEY)), window_end)
+
     def test_scheduler_tick_command_logs_started_and_finished_for_skip(self) -> None:
         with tempfile.TemporaryDirectory() as tmp_dir:
             root = Path(tmp_dir)

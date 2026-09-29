@@ -81,6 +81,7 @@ def _stage1_payload_json() -> str:
                     "evidence": "我下个月要参加很重要的考试，这段时间都在复习",
                     "why_it_matters": "",
                     "source_date": "",
+                    "source_message_id": "<inbound@example.com>",
                 }
             ],
             "emotional_priority": "comfort",
@@ -133,6 +134,7 @@ def _english_stage1_payload_json() -> str:
                     "evidence": "They said they have been studying for a major exam next month.",
                     "why_it_matters": "",
                     "source_date": "",
+                    "source_message_id": "<inbound@example.com>",
                 }
             ],
             "emotional_priority": "comfort",
@@ -338,10 +340,12 @@ class LLMTests(unittest.TestCase):
         self.assertEqual(set(candidate_schema["required"]), {field.name for field in fields(CandidateMemory)})
         self.assertEqual(set(SCENE_CARD_RESPONSE_SCHEMA["required"]), {field.name for field in fields(SceneCard)})
         self.assertEqual(
-            build_stage2_response_schema(require_scene_card=True)["properties"]["active_arc_update_suggestion"][
-                "properties"
-            ]["action"]["enum"],
-            ["none", "keep", "update", "archive"],
+            set(
+                build_stage2_response_schema(require_scene_card=True)["properties"]["active_arc_update_suggestion"][
+                    "properties"
+                ]["action"]["enum"]
+            ),
+            {"none", "keep", "update", "archive"},
         )
 
     def test_stage1_rejects_invalid_candidate_memory_values(self) -> None:
@@ -350,6 +354,11 @@ class LLMTests(unittest.TestCase):
             ("durability", "forever"),
             ("confidence", 1.5),
             ("confidence", -0.1),
+            ("source_message_id", ""),
+            ("source_message_id", "  "),
+            ("source_message_id", None),
+            ("why_it_matters", None),
+            ("source_date", None),
         )
         for field_name, value in cases:
             with self.subTest(field_name=field_name, value=value):
@@ -358,6 +367,60 @@ class LLMTests(unittest.TestCase):
 
                 with self.assertRaises(ModelValidationError):
                     Stage1Result.from_dict(payload)
+
+        payload = json.loads(_stage1_payload_json())
+        del payload["candidate_memories"][0]["source_message_id"]
+        with self.assertRaisesRegex(ModelValidationError, "source_message_id"):
+            Stage1Result.from_dict(payload)
+
+    def test_stage1_requires_string_arrays(self) -> None:
+        for field_name in ("possible_needs", "open_loops"):
+            for value in ("text", None, [1], [False], [{}], [[]]):
+                with self.subTest(field=field_name, value=value):
+                    payload = json.loads(_stage1_payload_json())
+                    target = payload["user_digest"] if field_name == "possible_needs" else payload
+                    target[field_name] = value
+                    with self.assertRaisesRegex(ModelValidationError, field_name):
+                        Stage1Result.from_dict(payload)
+
+    def test_structured_output_is_validated_before_and_after_language_repair(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            root = Path(tmp_dir).resolve()
+            create_test_repo(root)
+            client = llm.StructuredJSONClient(self._load_settings(root, language="English"))
+            for phase in ("before", "after"):
+                with self.subTest(phase=phase):
+                    initial = json.loads(_stage1_payload_json())
+                    repaired = json.loads(_english_stage1_payload_json())
+                    invalid = initial if phase == "before" else repaired
+                    invalid["open_loops"] = [{"text": "not a string"}]
+                    with (
+                        patch.object(client, "_complete_json", side_effect=[initial, repaired]) as complete,
+                        self.assertRaisesRegex(ModelValidationError, "open_loops"),
+                    ):
+                        client.generate_stage1({"inbound_messages": []})
+                    self.assertEqual(complete.call_count, 1 if phase == "before" else 2)
+
+    def test_source_message_id_is_not_natural_language(self) -> None:
+        payload = json.loads(_english_stage1_payload_json())
+        payload["candidate_memories"][0]["source_message_id"] = "<邮件@example.com>"
+        self.assertEqual(llm._language_mismatches(payload, STAGE1_RESPONSE_SCHEMA, language="English"), [])
+
+    def test_best_effort_json_keeps_candidate_priority_and_escaped_strings(self) -> None:
+        expected = {"nested": [{"text": 'quote " and braces { } and slash \\'}]}
+        encoded = json.dumps(expected)
+        for text in (encoded, f"```json\n{encoded}\n```", f"Result: {encoded}\nDone.", f"{encoded} {{\"other\": 1}}"):
+            with self.subTest(text=text):
+                self.assertEqual(
+                    llm._load_best_effort_json_object(text, provider_label="Test", schema_name="test"),
+                    expected,
+                )
+        for text in ("[{}]", "```json\n[{}]\n```", "null"):
+            with self.subTest(text=text), self.assertRaisesRegex(RuntimeError, "non-object JSON"):
+                llm._load_best_effort_json_object(text, provider_label="Test", schema_name="test")
+        for text in ('prefix {broken} {"valid": 1}', '{"unfinished":', "no JSON"):
+            with self.subTest(text=text), self.assertRaisesRegex(RuntimeError, "invalid JSON"):
+                llm._load_best_effort_json_object(text, provider_label="Test", schema_name="test")
 
     def test_stage_parsers_reject_malformed_nested_objects(self) -> None:
         malformed_stage1 = json.loads(_stage1_payload_json())

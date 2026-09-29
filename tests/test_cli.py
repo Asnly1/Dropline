@@ -28,6 +28,27 @@ def _input_sequence(values: Iterable[str]):
 
 
 class InteractiveCLITests(unittest.TestCase):
+    def test_repl_preserves_windows_paths_and_removes_argument_quotes(self) -> None:
+        cases = (
+            (r"C:\Users\alice\dropline\config.yaml", r"C:\Users\alice\dropline\config.yaml"),
+            ("'C:\\Users\\alice\\config.yaml'", r"C:\Users\alice\config.yaml"),
+            ('"C:\\Users\\Alice Smith\\config.yaml"', r"C:\Users\Alice Smith\config.yaml"),
+            ('"C:\\a b\\"', 'C:\\a b\\'),
+        )
+        for argument, expected in cases:
+            with self.subTest(argument=argument), patch("dropline.cli.sys.platform", "win32"), patch(
+                "dropline.cli.run_once.run_once_command", return_value=0,
+            ) as run_once:
+                cli.run_repl(input_fn=_input_sequence([f"run-once --config {argument}", "exit"]), output=io.StringIO())
+                run_once.assert_called_once_with(expected)
+
+    def test_posix_repl_keeps_shell_quoting_and_escape_rules(self) -> None:
+        with patch("dropline.cli.sys.platform", "darwin"):
+            self.assertEqual(cli._split_command_line(r'''run-once --config '/tmp/a b.yaml' '''),
+                             ["run-once", "--config", "/tmp/a b.yaml"])
+            self.assertEqual(cli._split_command_line(r"run-once --config /tmp/a\ b.yaml"),
+                             ["run-once", "--config", "/tmp/a b.yaml"])
+
     def test_repl_dispatches_list_command(self) -> None:
         output = io.StringIO()
         with patch("dropline.cli.profiles.list_profiles", return_value=0) as list_profiles:

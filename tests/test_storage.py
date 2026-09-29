@@ -231,6 +231,8 @@ class StateStoreTests(unittest.TestCase):
             store.initialize()
             raw_path = root / "pending.eml"
             raw_path.write_bytes(b"pending")
+            store.start_run("run-pending", "2026-04-01T13:00:00+00:00")
+            store.update_run_context("run-pending", "reply", "batch-pending")
 
             store.record_pending_outbound_message(
                 message_id="<pending@example.com>",
@@ -241,11 +243,15 @@ class StateStoreTests(unittest.TestCase):
                 image_path=None,
                 run_id="run-pending",
                 batch_id="batch-pending",
+                stage1_path=root / "stage1.json",
+                stage2_path=root / "stage2.json",
             )
 
             pending = store.get_outbound_message_for_batch("batch-pending")
             self.assertIsNotNone(pending)
             self.assertEqual(pending.delivery_status, "pending")
+            self.assertEqual(store.get_unfinished_outbound_message().message_id, pending.message_id)
+            self.assertEqual(store.get_run("run-pending").stage2_path, str(root / "stage2.json"))
 
             store.mark_outbound_message_sent(
                 message_id="<pending@example.com>",
@@ -256,6 +262,11 @@ class StateStoreTests(unittest.TestCase):
             self.assertIsNotNone(sent)
             self.assertEqual(sent.delivery_status, "sent")
             self.assertEqual(sent.sent_at, "2026-04-01T13:01:00+00:00")
+            store.complete_outbound_run(
+                message_id=sent.message_id, run_id="run-pending", imap_uids=[],
+                finished_at="2026-04-01T13:02:00+00:00",
+            )
+            self.assertIsNone(store.get_unfinished_outbound_message())
 
     def test_list_recent_scene_cards_returns_scoped_recent_summaries(self) -> None:
         with tempfile.TemporaryDirectory() as tmp_dir:

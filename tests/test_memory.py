@@ -3,6 +3,7 @@ from __future__ import annotations
 import tempfile
 import unittest
 from datetime import datetime
+from unittest.mock import patch
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
@@ -12,12 +13,11 @@ from dropline.models import (
     ActiveArcUpdateSuggestion,
     CandidateMemory,
     CharacterEpisode,
-    ConflictNote,
+    ModelValidationError,
     Stage1Result,
     Stage2Result,
     UserDigest,
 )
-from dropline.utils import hash_text
 
 from tests.helpers import create_test_repo, load_test_settings
 
@@ -50,6 +50,7 @@ class MemoryManagerTests(unittest.TestCase):
                         type="user_profile",
                         confidence=0.95,
                         durability="stable",
+                        source_message_id='<msg-1@example.com>',
                         evidence="记住，我最近一直在准备这场考试。",
                         why_it_matters="会影响后续安慰和建议方式。",
                         source_date="2026-03-31",
@@ -63,15 +64,13 @@ class MemoryManagerTests(unittest.TestCase):
                 stage1_result=stage1,
                 batch_id="batch-1",
                 now=now,
-                source_message_ids=["<msg-1@example.com>"],
-                source_dates=["2026-03-31"],
+                source_message_dates={'<msg-1@example.com>': '2026-03-31'},
             )
             manager.write_user_side(
                 stage1_result=stage1,
                 batch_id="batch-1",
                 now=now,
-                source_message_ids=["<msg-1@example.com>"],
-                source_dates=["2026-03-31"],
+                source_message_dates={'<msg-1@example.com>': '2026-03-31'},
             )
 
             profile_entries = load_entries(settings.documents.user_profile)
@@ -103,6 +102,7 @@ class MemoryManagerTests(unittest.TestCase):
                         type="active_arc",
                         confidence=0.9,
                         durability="short",
+                        source_message_id='<msg-1@example.com>',
                         evidence="这周作业一直很多。",
                         why_it_matters="未来几天可能还会继续提到。",
                         source_date="2026-03-31",
@@ -119,6 +119,7 @@ class MemoryManagerTests(unittest.TestCase):
                         type="active_arc",
                         confidence=0.92,
                         durability="short",
+                        source_message_id='<msg-2@example.com>',
                         evidence="今天还是被作业压着。",
                         why_it_matters="未来几天可能还会继续提到。",
                         source_date="2026-04-01",
@@ -132,8 +133,7 @@ class MemoryManagerTests(unittest.TestCase):
                 stage1_result=first,
                 batch_id="batch-1",
                 now=datetime(2026, 3, 31, 22, 0, tzinfo=ZoneInfo("America/Los_Angeles")),
-                source_message_ids=["<msg-1@example.com>"],
-                source_dates=["2026-03-31"],
+                source_message_dates={'<msg-1@example.com>': '2026-03-31'},
             )
             entries_after_first = load_entries(settings.documents.active_arc)
             self.assertEqual(len(entries_after_first), 0)
@@ -142,8 +142,7 @@ class MemoryManagerTests(unittest.TestCase):
                 stage1_result=second,
                 batch_id="batch-2",
                 now=datetime(2026, 4, 1, 22, 0, tzinfo=ZoneInfo("America/Los_Angeles")),
-                source_message_ids=["<msg-2@example.com>"],
-                source_dates=["2026-04-01"],
+                source_message_dates={'<msg-2@example.com>': '2026-04-01'},
             )
             entries_after_second = load_entries(settings.documents.active_arc)
             self.assertEqual(len(entries_after_second), 1)
@@ -326,6 +325,12 @@ class MemoryManagerTests(unittest.TestCase):
             )
 
             manager.write_character_side(
+                stage2_result=self._stage2_with_arc_suggestion(action="update", content="用户开始新的连续主线(NEW)"),
+                batch_id="batch-previous-day",
+                now=datetime(2026, 11, 1, 12, 0, tzinfo=ZoneInfo("UTC")),
+            )
+
+            manager.write_character_side(
                 stage2_result=self._stage2_with_arc_suggestion(
                     action="update",
                     content="用户开始新的连续主线(NEW)",
@@ -358,6 +363,7 @@ class MemoryManagerTests(unittest.TestCase):
                         type="user_profile",
                         confidence=0.95,
                         durability="stable",
+                        source_message_id='<msg-old@example.com>',
                         evidence="记住，我最近状态确定。",
                         why_it_matters="后续可参考计划稳定性。",
                         source_date="2026-03-31",
@@ -374,6 +380,7 @@ class MemoryManagerTests(unittest.TestCase):
                         type="user_profile",
                         confidence=0.95,
                         durability="stable",
+                        source_message_id='<msg-new@example.com>',
                         evidence="记住，最近状态不确定。",
                         why_it_matters="后续可参考计划稳定性。",
                         source_date="2026-04-01",
@@ -387,15 +394,13 @@ class MemoryManagerTests(unittest.TestCase):
                 stage1_result=existing,
                 batch_id="batch-old",
                 now=now,
-                source_message_ids=["<msg-old@example.com>"],
-                source_dates=["2026-03-31"],
+                source_message_dates={'<msg-old@example.com>': '2026-03-31'},
             )
             manager.write_user_side(
                 stage1_result=new_observation,
                 batch_id="batch-new",
                 now=now,
-                source_message_ids=["<msg-new@example.com>"],
-                source_dates=["2026-04-01"],
+                source_message_dates={'<msg-new@example.com>': '2026-04-01'},
             )
 
             profile_entries = load_entries(settings.documents.user_profile)
@@ -418,6 +423,7 @@ class MemoryManagerTests(unittest.TestCase):
                         type="user_profile",
                         confidence=0.95,
                         durability="stable",
+                        source_message_id='<msg-old@example.com>',
                         evidence="记住，我喜欢夜跑。",
                         why_it_matters="后续可参考运动习惯。",
                         source_date="2026-03-31",
@@ -434,6 +440,7 @@ class MemoryManagerTests(unittest.TestCase):
                         type="user_profile",
                         confidence=0.95,
                         durability="stable",
+                        source_message_id='<msg-new@example.com>',
                         evidence="记住，我不再喜欢夜跑。",
                         why_it_matters="后续可参考运动习惯。",
                         source_date="2026-04-01",
@@ -447,15 +454,13 @@ class MemoryManagerTests(unittest.TestCase):
                 stage1_result=existing,
                 batch_id="batch-old",
                 now=now,
-                source_message_ids=["<msg-old@example.com>"],
-                source_dates=["2026-03-31"],
+                source_message_dates={'<msg-old@example.com>': '2026-03-31'},
             )
             manager.write_user_side(
                 stage1_result=negated,
                 batch_id="batch-new",
                 now=now,
-                source_message_ids=["<msg-new@example.com>"],
-                source_dates=["2026-04-01"],
+                source_message_dates={'<msg-new@example.com>': '2026-04-01'},
             )
 
             profile_entries = load_entries(settings.documents.user_profile)
@@ -466,7 +471,7 @@ class MemoryManagerTests(unittest.TestCase):
             self.assertEqual(conflict_entries[0]["new_content"], "用户不再喜欢夜跑")
             self.assertEqual(conflict_entries[0]["source_message_ids"], ["<msg-new@example.com>"])
 
-    def _negated_night_run_stage1(self, source_date: str) -> Stage1Result:
+    def _negated_night_run_stage1(self, source_date: str, *, source_message_id: str) -> Stage1Result:
         return Stage1Result(
             user_digest=UserDigest(main_event="用户更新夜跑偏好。", state="平稳", possible_needs=[]),
             candidate_memories=[
@@ -475,6 +480,7 @@ class MemoryManagerTests(unittest.TestCase):
                     type="user_profile",
                     confidence=0.95,
                     durability="stable",
+                    source_message_id=source_message_id,
                     evidence="记住，我不再喜欢夜跑。",
                     why_it_matters="后续可参考运动习惯。",
                     source_date=source_date,
@@ -499,6 +505,7 @@ class MemoryManagerTests(unittest.TestCase):
                         type="user_profile",
                         confidence=0.95,
                         durability="stable",
+                        source_message_id='<msg-old@example.com>',
                         evidence="记住，我喜欢夜跑。",
                         why_it_matters="后续可参考运动习惯。",
                         source_date="2026-03-31",
@@ -511,25 +518,22 @@ class MemoryManagerTests(unittest.TestCase):
                 stage1_result=existing,
                 batch_id="batch-old",
                 now=now,
-                source_message_ids=["<msg-old@example.com>"],
-                source_dates=["2026-03-31"],
+                source_message_dates={'<msg-old@example.com>': '2026-03-31'},
             )
 
             # Fires the conflict once on 2026-04-01.
             manager.write_user_side(
-                stage1_result=self._negated_night_run_stage1("2026-04-01"),
+                stage1_result=self._negated_night_run_stage1("2026-04-01", source_message_id='<msg-day1@example.com>'),
                 batch_id="batch-day1",
                 now=now,
-                source_message_ids=["<msg-day1@example.com>"],
-                source_dates=["2026-04-01"],
+                source_message_dates={'<msg-day1@example.com>': '2026-04-01'},
             )
             # Repeats on the SAME date -> must not count as a second distinct occurrence.
             manager.write_user_side(
-                stage1_result=self._negated_night_run_stage1("2026-04-01"),
+                stage1_result=self._negated_night_run_stage1("2026-04-01", source_message_id='<msg-day1-dup@example.com>'),
                 batch_id="batch-day1-dup",
                 now=now,
-                source_message_ids=["<msg-day1-dup@example.com>"],
-                source_dates=["2026-04-01"],
+                source_message_dates={'<msg-day1-dup@example.com>': '2026-04-01'},
             )
 
             profile_entries = load_entries(settings.documents.user_profile)
@@ -553,6 +557,7 @@ class MemoryManagerTests(unittest.TestCase):
                         type="user_profile",
                         confidence=0.95,
                         durability="stable",
+                        source_message_id='<msg-old@example.com>',
                         evidence="记住，我喜欢夜跑。",
                         why_it_matters="后续可参考运动习惯。",
                         source_date="2026-03-31",
@@ -565,27 +570,24 @@ class MemoryManagerTests(unittest.TestCase):
                 stage1_result=existing,
                 batch_id="batch-old",
                 now=now,
-                source_message_ids=["<msg-old@example.com>"],
-                source_dates=["2026-03-31"],
+                source_message_dates={'<msg-old@example.com>': '2026-03-31'},
             )
 
             manager.write_user_side(
-                stage1_result=self._negated_night_run_stage1("2026-04-01"),
+                stage1_result=self._negated_night_run_stage1("2026-04-01", source_message_id='<msg-day1@example.com>'),
                 batch_id="batch-day1",
                 now=now,
-                source_message_ids=["<msg-day1@example.com>"],
-                source_dates=["2026-04-01"],
+                source_message_dates={'<msg-day1@example.com>': '2026-04-01'},
             )
             profile_after_day1 = load_entries(settings.documents.user_profile)
             self.assertEqual([item["content"] for item in profile_after_day1], ["用户喜欢夜跑"])
 
             # Second DISTINCT date -> the repeated-occurrence override path fires.
             manager.write_user_side(
-                stage1_result=self._negated_night_run_stage1("2026-04-02"),
+                stage1_result=self._negated_night_run_stage1("2026-04-02", source_message_id='<msg-day2@example.com>'),
                 batch_id="batch-day2",
                 now=now,
-                source_message_ids=["<msg-day2@example.com>"],
-                source_dates=["2026-04-02"],
+                source_message_dates={'<msg-day2@example.com>': '2026-04-02'},
             )
 
             profile_after_override = load_entries(settings.documents.user_profile)
@@ -593,76 +595,211 @@ class MemoryManagerTests(unittest.TestCase):
             self.assertEqual([item["content"] for item in profile_after_override], ["用户不再喜欢夜跑"])
             self.assertEqual(conflict_entries_after_override, [])
 
-    def test_legacy_conflict_note_without_occurrence_dates_loads_and_still_overrides(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp_dir:
-            root = Path(tmp_dir)
-            create_test_repo(root)
-            settings = load_test_settings(root)
-            manager = MemoryManager(settings)
-            now = datetime(2026, 4, 2, 22, 0, tzinfo=ZoneInfo("America/Los_Angeles"))
 
-            write_json_file(
-                settings.documents.user_profile,
-                [
-                    {
-                        "key": "user-profile-existing",
-                        "content": "用户喜欢夜跑",
-                        "memory_type": "user_profile",
-                        "confidence": 0.95,
-                        "durability": "stable",
-                        "evidence": ["记住，我喜欢夜跑。"],
-                        "source_dates": ["2026-03-31"],
-                        "source_message_ids": ["batch-old"],
-                        "created_at": "2026-03-31T22:00:00-07:00",
-                        "updated_at": "2026-03-31T22:00:00-07:00",
-                        "why_it_matters": "",
-                    }
-                ],
+
+class MemoryPolicyTests(unittest.TestCase):
+    _stage2_with_arc_suggestion = MemoryManagerTests._stage2_with_arc_suggestion
+
+    def setUp(self) -> None:
+        self.directory = tempfile.TemporaryDirectory()
+        self.addCleanup(self.directory.cleanup)
+        root = Path(self.directory.name)
+        create_test_repo(root)
+        self.settings = load_test_settings(root)
+        self.manager = MemoryManager(self.settings)
+
+    def _candidate(self, content: str, message_id: str, *, kind: str = "user_profile", explicit: bool = True) -> CandidateMemory:
+        return CandidateMemory(
+            content=content, type=kind, confidence=0.95, durability="stable", source_message_id=message_id,
+            evidence="Please remember this long-term fact." if explicit else "An observed fact.",
+            source_date="1900-01-01",
+        )
+
+    def _write(self, candidates: list[CandidateMemory], sources: dict[str, str], *, batch: str, day: int = 3) -> None:
+        self.manager.write_user_side(
+            stage1_result=Stage1Result(UserDigest("Daily events", "calm", []), candidates, "calm", []),
+            batch_id=batch, now=datetime(2026, 4, day, 12, tzinfo=ZoneInfo("UTC")),
+            source_message_dates=sources,
+        )
+
+    def test_repeat_evidence_uses_distinct_actual_message_dates(self) -> None:
+        candidate = self._candidate("A stable preference", "one", explicit=False)
+        self._write([candidate, candidate], {"one": "2026-04-01"}, batch="one")
+        self._write([self._candidate(candidate.content, "two", explicit=False)], {"two": "2026-04-01"}, batch="two")
+        self.assertEqual(load_entries(self.settings.documents.user_profile), [])
+        self._write([self._candidate(candidate.content, "three", explicit=False)], {"three": "2026-04-02"}, batch="three")
+        entries = load_entries(self.settings.documents.user_profile)
+        self.assertEqual([item["content"] for item in entries], [candidate.content])
+        self.assertEqual(entries[0]["source_dates"], ["2026-04-02"])
+
+    def test_multiple_inbound_dates_in_one_batch_are_independent_evidence(self) -> None:
+        self._write(
+            [self._candidate("A stable preference", source, explicit=False) for source in ("one", "two")],
+            {"one": "2026-04-01", "two": "2026-04-02"}, batch="combined",
+        )
+        self.assertEqual(len(load_entries(self.settings.documents.user_profile)), 1)
+
+    def test_missing_dates_do_not_become_processing_date_evidence(self) -> None:
+        for day in (1, 2):
+            source = f"missing-{day}"
+            self._write([self._candidate("A stable preference", source, explicit=False)], {source: ""}, batch=source, day=day)
+        self.assertEqual(load_entries(self.settings.documents.user_profile), [])
+        self._write([self._candidate("An explicit stable preference", "explicit")], {"explicit": ""}, batch="explicit")
+        self.assertEqual(load_entries(self.settings.documents.user_profile)[0]["source_dates"], [])
+
+    def test_unrelated_and_out_of_window_observations_do_not_promote(self) -> None:
+        self._write([self._candidate("An old preference", "old", explicit=False)], {"old": "2025-01-01"}, batch="old")
+        self._write([self._candidate("An old preference", "new", explicit=False)], {"new": "2026-04-02"}, batch="new")
+        self.assertEqual(load_entries(self.settings.documents.user_profile), [])
+
+    def test_source_id_must_belong_to_batch_before_any_write(self) -> None:
+        before = self.settings.documents.user_profile.read_bytes()
+        with self.assertRaises(ModelValidationError):
+            self._write([self._candidate("A stable preference", "invented")], {"actual": "2026-04-01"}, batch="bad")
+        self.assertEqual(self.settings.documents.user_profile.read_bytes(), before)
+        self.assertEqual(list(self.settings.documents.user_episode_dir.iterdir()), [])
+
+    def test_new_entry_limits_apply_per_message_and_type(self) -> None:
+        candidates = []
+        for source in ("one", "two"):
+            candidates.extend(self._candidate(f"Preference {source} {index}", source) for index in range(3))
+            candidates.extend(self._candidate(f"Agreement {source} {index}", source, kind="relationship_memory") for index in range(2))
+        self._write(candidates, {"one": "2026-04-01", "two": "2026-04-02"}, batch="combined")
+        profiles = load_entries(self.settings.documents.user_profile)
+        relationships = load_entries(self.settings.documents.relationship_memory)
+        self.assertEqual(len(profiles), 4)
+        self.assertEqual(len(relationships), 2)
+        for source in ("one", "two"):
+            self.assertEqual(sum(item["source_message_ids"] == [source] for item in profiles), 2)
+            self.assertEqual(sum(item["source_message_ids"] == [source] for item in relationships), 1)
+
+    def test_updates_do_not_consume_new_entry_quota(self) -> None:
+        self._write([self._candidate(f"Preference {index}", "old") for index in range(2)], {"old": "2026-04-01"}, batch="old")
+        self._write([self._candidate(f"Preference {index}", "new") for index in range(5)], {"new": "2026-04-02"}, batch="new")
+        profiles = load_entries(self.settings.documents.user_profile)
+        self.assertEqual(len(profiles), 4)
+        self.assertEqual(profiles[0]["source_message_ids"], ["old", "new"])
+        self.assertEqual(profiles[1]["source_message_ids"], ["old", "new"])
+
+    def test_active_arc_per_message_limit_and_total_limit(self) -> None:
+        for day in (1, 2):
+            self._write(
+                [self._candidate(f"Study topic {index}", f"source-{day}", kind="active_arc") for index in range(3)],
+                {f"source-{day}": f"2026-04-0{day}"}, batch=f"batch-{day}", day=day,
             )
-            legacy_key = hash_text("用户喜欢夜跑:用户不再喜欢夜跑", prefix="conflict-")
-            # Old-format conflict note: no "occurrence_dates" field at all.
-            write_json_file(
-                settings.documents.conflict_notes,
-                [
-                    {
-                        "key": legacy_key,
-                        "memory_type": "user_profile",
-                        "existing_content": "用户喜欢夜跑",
-                        "new_content": "用户不再喜欢夜跑",
-                        "reason": "Detected negation-style conflict between existing and new long-term memory.",
-                        "source_date": "2026-04-01",
-                        "source_message_ids": ["<msg-old@example.com>"],
-                        "created_at": "2026-04-01T22:00:00-07:00",
-                    }
-                ],
-            )
+        self.assertEqual(len(load_entries(self.settings.documents.active_arc)), 1)
+        self._write(
+            [self._candidate(f"Study topic {index}", "third", kind="active_arc") for index in range(3)],
+            {"third": "2026-04-03"}, batch="third",
+        )
+        self.assertEqual(len(load_entries(self.settings.documents.active_arc)), 2)
 
-            manager.write_user_side(
-                stage1_result=self._negated_night_run_stage1("2026-04-02"),
-                batch_id="batch-day2",
-                now=now,
-                source_message_ids=["<msg-day2@example.com>"],
-                source_dates=["2026-04-02"],
-            )
+    def test_partial_commit_replays_fixed_result_without_reopening_quota(self) -> None:
+        candidates = [self._candidate(f"Preference {index}", "one") for index in range(3)]
+        candidates += [self._candidate(f"Agreement {index}", "one", kind="relationship_memory") for index in range(2)]
+        failed = False
 
-            profile_entries = load_entries(settings.documents.user_profile)
-            conflict_entries = load_entries(settings.documents.conflict_notes)
-            self.assertEqual([item["content"] for item in profile_entries], ["用户不再喜欢夜跑"])
-            self.assertEqual(conflict_entries, [])
+        def interrupted_write(path, payload):
+            nonlocal failed
+            write_json_file(path, payload)
+            if path == self.settings.documents.user_profile and not failed:
+                failed = True
+                raise OSError("interrupted after replacing one memory file")
 
-    def test_conflict_note_from_dict_backfills_missing_occurrence_dates(self) -> None:
-        payload = {
-            "key": "conflict-legacy",
-            "memory_type": "user_profile",
-            "existing_content": "用户喜欢夜跑",
-            "new_content": "用户不再喜欢夜跑",
-            "reason": "Detected negation-style conflict between existing and new long-term memory.",
-            "source_date": "2026-04-01",
-            "source_message_ids": ["<msg@example.com>"],
-            "created_at": "2026-04-01T22:00:00-07:00",
-        }
-        note = ConflictNote.from_dict(payload)
-        self.assertEqual(note.occurrence_dates, ["2026-04-01"])
+        with patch("dropline.memory.write_json_file", side_effect=interrupted_write):
+            with self.assertRaises(OSError):
+                self._write(candidates, {"one": "2026-04-03"}, batch="retry")
+        self._write(candidates, {"one": "2026-04-03"}, batch="retry")
+        self._write(candidates, {"one": "2026-04-03"}, batch="retry")
+        self.assertEqual(len(load_entries(self.settings.documents.user_profile)), 2)
+        self.assertEqual(len(load_entries(self.settings.documents.relationship_memory)), 1)
+        episodes = load_entries(self.settings.documents.user_episode_dir / "2026-04-03.json")
+        self.assertEqual(len(episodes), 1)
+        self.assertTrue(episodes[0]["memory_committed"])
+        self.assertNotIn("memory_updates", episodes[0])
+
+    def test_character_arc_requires_consecutive_days_not_duplicate_calls(self) -> None:
+        stage2 = self._stage2_with_arc_suggestion(action="update", content="An ongoing character task")
+        for day, batch in ((1, "first"), (1, "first"), (1, "same-day"), (3, "gap")):
+            self.manager.write_character_side(stage2_result=stage2, batch_id=batch, now=datetime(2026, 4, day, tzinfo=ZoneInfo("UTC")))
+            self.assertEqual(load_entries(self.settings.documents.active_arc), [])
+        now = datetime(2026, 4, 4, tzinfo=ZoneInfo("UTC"))
+        self.manager.write_character_side(stage2_result=stage2, batch_id="next", now=now)
+        snapshot = self.settings.documents.active_arc.read_bytes()
+        self.manager.write_character_side(stage2_result=stage2, batch_id="next", now=now)
+        self.assertEqual(len(load_entries(self.settings.documents.active_arc)), 1)
+        self.assertEqual(self.settings.documents.active_arc.read_bytes(), snapshot)
+
+    def test_character_arc_resumes_after_episode_was_saved(self) -> None:
+        stage2 = self._stage2_with_arc_suggestion(action="update", content="An ongoing character task")
+        self.manager.write_character_side(stage2_result=stage2, batch_id="first", now=datetime(2026, 4, 1, tzinfo=ZoneInfo("UTC")))
+        now = datetime(2026, 4, 2, tzinfo=ZoneInfo("UTC"))
+
+        def interrupted_write(path, payload):
+            if path == self.settings.documents.active_arc:
+                raise OSError("interrupted before arc write")
+            write_json_file(path, payload)
+
+        with patch("dropline.memory.write_json_file", side_effect=interrupted_write):
+            with self.assertRaises(OSError):
+                self.manager.write_character_side(stage2_result=stage2, batch_id="second", now=now)
+        self.manager.write_character_side(stage2_result=stage2, batch_id="second", now=now)
+        self.assertEqual(len(load_entries(self.settings.documents.active_arc)), 1)
+
+    def test_clear_negations_do_not_create_duplicate_facts(self) -> None:
+        for positive, negative in (
+            ("用户喜欢夜跑", "用户不喜欢夜跑"),
+            ("用户需要休息", "用户不需要休息"),
+            ("用户是学生", "用户不是学生"),
+            ("喜欢每周晚上独自在公园夜跑", "不再喜欢每周晚上独自在公园夜跑"),
+        ):
+            with self.subTest(negative=negative):
+                write_json_file(self.settings.documents.user_profile, [])
+                write_json_file(self.settings.documents.conflict_notes, [])
+                self._write([self._candidate(positive, "old")], {"old": "2026-04-01"}, batch=f"old-{positive}")
+                self._write([self._candidate(negative, "new")], {"new": "2026-04-02"}, batch=f"new-{positive}")
+                self.assertEqual([item["content"] for item in load_entries(self.settings.documents.user_profile)], [positive])
+                self.assertEqual(len(load_entries(self.settings.documents.conflict_notes)), 1)
+
+    def test_conflicts_without_explicit_remember_use_first_two_received_dates(self) -> None:
+        for kind in ("user_profile", "active_arc"):
+            with self.subTest(kind=kind):
+                for day in (1, 2):
+                    source = f"{kind}-old-{day}"
+                    self._write(
+                        [self._candidate("用户喜欢夜跑", source, kind=kind)],
+                        {source: f"2026-04-0{day}"}, batch=source, day=day,
+                    )
+                path = getattr(self.settings.documents, kind)
+                self.assertEqual([item["content"] for item in load_entries(path)], ["用户喜欢夜跑"])
+                for day in (3, 4):
+                    source = f"{kind}-new-{day}"
+                    self._write(
+                        [self._candidate("用户不喜欢夜跑", source, kind=kind, explicit=False)],
+                        {source: f"2026-04-0{day}"}, batch=source, day=day,
+                    )
+                    if day == 3:
+                        self.assertEqual([item["content"] for item in load_entries(path)], ["用户喜欢夜跑"])
+                        self.assertEqual(load_entries(self.settings.documents.conflict_notes)[0]["occurrence_dates"], ["2026-04-03"])
+                self.assertEqual([item["content"] for item in load_entries(path)], ["用户不喜欢夜跑"])
+                self.assertEqual(load_entries(self.settings.documents.conflict_notes), [])
+
+    def test_conflict_recovery_keeps_confirmed_override_and_actual_dates(self) -> None:
+        self._write([self._candidate("用户喜欢夜跑", "old")], {"old": "2026-04-01"}, batch="old")
+        self._write([self._candidate("用户不喜欢夜跑", "first")], {"first": "2026-04-02"}, batch="first")
+        candidate = self._candidate("用户不喜欢夜跑", "second")
+
+        def interrupted_write(path, payload):
+            write_json_file(path, payload)
+            if path == self.settings.documents.user_profile:
+                raise OSError("interrupted between fact and conflict writes")
+
+        with patch("dropline.memory.write_json_file", side_effect=interrupted_write):
+            with self.assertRaises(OSError):
+                self._write([candidate], {"second": "2026-04-03"}, batch="second")
+        self._write([candidate], {"second": "2026-04-03"}, batch="second")
+        self.assertEqual([item["content"] for item in load_entries(self.settings.documents.user_profile)], [candidate.content])
+        self.assertEqual(load_entries(self.settings.documents.conflict_notes), [])
 
 
 if __name__ == "__main__":

@@ -138,7 +138,8 @@ def _mark_schedule_sent(pipeline: PipelineService, state: ScheduleState, sent_at
 
 def pick_target_send_time(settings: Settings, now: datetime) -> datetime:
     start, end = _window_bounds(settings, now.date(), ZoneInfo(settings.project.timezone))
-    total_minutes = int((end - start).total_seconds() // 60)
+    # Leave one polling interval before the hard window deadline.
+    total_minutes = int((end - start).total_seconds() // 60) - settings.schedule.check_every_minutes
     seed = f"{settings.project.name}:{now.date().isoformat()}"
     rng = random.Random(seed)
     return start + timedelta(minutes=rng.randint(0, max(total_minutes, 0)))

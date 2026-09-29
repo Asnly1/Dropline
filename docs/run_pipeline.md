@@ -18,7 +18,7 @@ pipeline_mode: profile_first
 
 1. 静态 prompt 文档只读
 2. LLM 只提候选记忆，代码决定写入
-3. 图片失败会中断本次 run，但不会写坏 memory
+3. Stage 2、图片或 SMTP 失败时不修改 memory 和 episodes；确认发信后按固定批次提交
 4. 所有输入输出必须可归档、可追溯
 
 ## 2. 文档来源
@@ -37,7 +37,8 @@ pipeline_mode: profile_first
 
 ### 全局规则
 
-- `docs/memory_promotion_rules.md`
+- `dropline/memory_policy.py`：晋升常量和双语生产提示的唯一落点
+- `docs/memory_promotion_rules.md`：供人阅读的规则说明，不再作为静态提示输入
 
 ### Session memory
 
@@ -53,19 +54,22 @@ pipeline_mode: profile_first
 ```text
 scheduler / run_once
   -> 加载 active profile
+  -> 优先恢复未完成发件批次（不拉新信、不重新生成回复）
   -> 拉取未处理入站邮件
   -> 标准化并归档
   -> Stage 1：来信理解 + candidate memories
-  -> 代码按 memory_promotion_rules 写入 session memory
+  -> 校验候选 source_message_id 属于本批来信，归档候选（不提交记忆）
   -> Stage 2：角色化回信 + character_episode（图片开启时额外产出 scene_card）
   -> 图片生成
+  -> 持久化固定来信集合、Stage 1/2 路径与 pending 发件检查点
   -> SMTP 发信
-  -> 写 archive / state.db / episodes
+  -> 标记 sent，按原批次时间幂等提交用户和角色记忆及 episodes
+  -> SQLite 事务完成消费游标、原 run 与恢复 run
 ```
 
 ## 4. Stage 1 输入
 
-- `docs/memory_promotion_rules.md`
+- 根据 `llm.language` 从 `memory_policy.py` 生成的规则
 - 当前 `relationship.md`
 - 当前 session memory
 - 最近几天的 `episodes/user`
@@ -92,3 +96,7 @@ Stage 2 必须输出：
 - `scene_card`（仅 `llm.image.enabled=true` 时要求；关闭图片时可省略）
 
 `character_episode` 只代表当前角色本次通信留下的短期连续性，不反向改写静态角色 prompt。
+
+候选记忆必须提供一封实际来信的 `source_message_id`，新增配额按该信单独计算；日期取实际来信日期，不信任模型填写的 `source_date`。角色新主线需连续 2 个自然日的证据。
+
+每侧 episode 在提交时暂存固定的 `memory_updates`，各 JSON 写入完成后清除待提交内容并标记 `memory_committed`。恢复在任何新批次之前完成，避免重复晋升或重试绕过配额。JSON 单文件原子替换与最终 SQLite 事务之间可恢复，但不构成跨文件系统的原子事务。SMTP 接收结果不确定时重试仍可能重复投递同一 Message-ID。

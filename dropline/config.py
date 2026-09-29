@@ -18,7 +18,6 @@ from .provider_registry import (
 from .profile_manager import (
     ActiveProfileContext,
     character_prompt_dir,
-    docs_root,
     load_selected_profile_context,
     profiles_root,
     relationship_prompt_dir,
@@ -124,7 +123,6 @@ class DocumentPaths:
     cast_pool: Path
     relationship: Path
     translation_layer: Path
-    memory_promotion_rules: Path
     user_profile: Path
     relationship_memory: Path
     active_arc: Path
@@ -296,6 +294,13 @@ def _require_hhmm(payload: dict[str, Any], key: str, path: str) -> str:
 def _load_schedule_config(payload: dict[str, Any]) -> ScheduleConfig:
     window_start = _require_hhmm(payload, "window_start", "schedule.window_start")
     window_end = _require_hhmm(payload, "window_end", "schedule.window_end")
+    check_every_minutes = _require_positive_int(payload, "check_every_minutes", "schedule.check_every_minutes")
+    start_minutes, end_minutes = (
+        int(value[:2]) * 60 + int(value[3:]) for value in (window_start, window_end)
+    )
+    window_minutes = (end_minutes - start_minutes) % (24 * 60)
+    if window_minutes < check_every_minutes:
+        raise ValueError("Schedule window must be at least schedule.check_every_minutes long")
     return ScheduleConfig(
         enabled=_require_bool(payload, "enabled", "schedule.enabled"),
         window_start=window_start,
@@ -305,11 +310,7 @@ def _load_schedule_config(payload: dict[str, Any]) -> ScheduleConfig:
             "daily_target_pick_time",
             "schedule.daily_target_pick_time",
         ),
-        check_every_minutes=_require_positive_int(
-            payload,
-            "check_every_minutes",
-            "schedule.check_every_minutes",
-        ),
+        check_every_minutes=check_every_minutes,
     )
 
 
@@ -372,7 +373,6 @@ def _load_smtp_endpoint(payload: dict[str, Any], path: str) -> SMTPEndpointConfi
 
 
 def _build_document_paths(repo_root: Path, active_profile: ActiveProfileContext | None) -> DocumentPaths:
-    docs = docs_root(repo_root)
     if active_profile is None:
         inactive_root = profiles_root(repo_root) / "_inactive"
         prompt_root = inactive_root / "prompt"
@@ -387,7 +387,6 @@ def _build_document_paths(repo_root: Path, active_profile: ActiveProfileContext 
             cast_pool=prompt_root / "cast_pool.md",
             relationship=relationship_root / "relationship.md",
             translation_layer=prompt_root / "translation_layer.md",
-            memory_promotion_rules=docs / "memory_promotion_rules.md",
             user_profile=memory_root / "user_profile.json",
             relationship_memory=memory_root / "relationship_memory.json",
             active_arc=memory_root / "active_arc.json",
@@ -413,7 +412,6 @@ def _build_document_paths(repo_root: Path, active_profile: ActiveProfileContext 
         cast_pool=character_prompt_root / "cast_pool.md",
         relationship=relationship_prompt_root / "relationship.md",
         translation_layer=character_prompt_root / "translation_layer.md",
-        memory_promotion_rules=docs / "memory_promotion_rules.md",
         user_profile=memory_root / "user_profile.json",
         relationship_memory=memory_root / "relationship_memory.json",
         active_arc=memory_root / "active_arc.json",

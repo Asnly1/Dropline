@@ -50,7 +50,7 @@ IMAGE_DOWNLOAD_CHUNK_BYTES = 64 * 1024
 LANGUAGE_REPAIR_INSTRUCTIONS = (
     "你是结构化 JSON 语言修复器。"
     "你会收到一个已经符合目标 schema 的 JSON 对象，但其中的自然语言内容没有严格使用目标语言。"
-    "你只能改写语言，不得改变结构、字段名、字段数量、枚举值、Markdown 层级、事实含义、细节密度或 JSON 形状。"
+    "你只能改写语言，不得改变结构、字段名、字段数量、枚举值、source_message_id、Markdown 层级、事实含义、细节密度或 JSON 形状。"
     "必须把所有自然语言字段完整改写为目标语言，包括 scene_card 的全部字段。"
     "不要保留源语言片段。"
     "不要输出 JSON 以外的任何解释。"
@@ -59,7 +59,7 @@ LANGUAGE_REPAIR_INSTRUCTIONS = (
 LANGUAGE_REPAIR_INSTRUCTIONS_ENGLISH = (
     "You are a structured JSON language repairer. "
     "You will receive a JSON object that already conforms to the target schema, but its natural-language content does not strictly use the target language. "
-    "You may only rewrite language; do not change structure, field names, field count, enum values, Markdown hierarchy, factual meaning, detail density, or JSON shape. "
+    "You may only rewrite language; do not change structure, field names, field count, enum values, source_message_id, Markdown hierarchy, factual meaning, detail density, or JSON shape. "
     "Rewrite every natural-language field completely into the target language, including all scene_card fields. "
     "Do not keep source-language fragments. "
     "Do not output anything except JSON."
@@ -202,6 +202,8 @@ def _collect_translatable_fields(
         fields: list[tuple[str, str]] = []
         properties = schema.get("properties", {})
         for key, value in payload.items():
+            if key == "source_message_id":
+                continue
             property_schema = properties.get(key)
             if isinstance(property_schema, dict):
                 fields.extend(_collect_translatable_fields(value, property_schema, path=f"{path}.{key}"))
@@ -330,30 +332,11 @@ def _extract_first_json_object(text: str) -> str:
     start = text.find("{")
     if start < 0:
         return ""
-    depth = 0
-    in_string = False
-    escaped = False
-    for index in range(start, len(text)):
-        char = text[index]
-        if in_string:
-            if escaped:
-                escaped = False
-            elif char == "\\":
-                escaped = True
-            elif char == '"':
-                in_string = False
-            continue
-        if char == '"':
-            in_string = True
-            continue
-        if char == "{":
-            depth += 1
-            continue
-        if char == "}":
-            depth -= 1
-            if depth == 0:
-                return text[start : index + 1]
-    return ""
+    try:
+        _, end = json.JSONDecoder().raw_decode(text, start)
+    except json.JSONDecodeError:
+        return ""
+    return text[start:end]
 
 
 def _load_best_effort_json_object(content: str, *, provider_label: str, schema_name: str) -> dict[str, Any]:
@@ -444,6 +427,7 @@ class StructuredJSONClient(TextOnlyBackedClient):
             schema_name=task.schema_name,
             schema=task.schema,
         )
+        task.parse_result(raw)
         raw = self._repair_language_mismatch(
             task=task,
             model=task.model_for(self.settings),

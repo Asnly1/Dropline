@@ -8,6 +8,7 @@ from .scheduler_support import (
     build_scheduler_paths,
     normalize_scheduler_task_name,
     remove_file_if_exists,
+    resolve_python_executable,
     run_best_effort_uninstall_command,
 )
 
@@ -46,7 +47,7 @@ def render_windows_wrapper_script(
     stderr_log_path: Path,
 ) -> str:
     safe_repo_root = _escape_cmd_percent(repo_root)
-    safe_python_executable = _escape_cmd_percent(Path(python_executable).resolve())
+    safe_python_executable = _escape_cmd_percent(resolve_python_executable(python_executable))
     safe_config_path = _escape_cmd_percent(config_path)
     safe_stdout_log_path = _escape_cmd_percent(stdout_log_path)
     safe_stderr_log_path = _escape_cmd_percent(stderr_log_path)

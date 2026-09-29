@@ -35,19 +35,20 @@ flowchart TD
     B --> C[IMAP 拉取新邮件]
     C --> D[标准化入站内容]
     D --> E[Stage 1 LLM<br/>理解 + 候选记忆]
-    E --> F[代码按规则写入 memory/]
+    E --> F[归档候选记忆]
     F --> G[Stage 2 LLM<br/>生成角色回信]
     G -->|image.enabled=true| H[图片生成]
     G -->|false| I[跳过图片]
     H --> J[SMTP 发送]
     I --> J
-    J --> K[归档 archive/ + state.db]
+    J --> K[提交 memory 和 episodes<br/>在 state.db 完成批次]
 ```
 
 设计要点:
 
 - **LLM 提议,代码决策**:Stage 1 只输出候选记忆,真正写入哪个文件由本地代码按 [docs/memory_promotion_rules.md](docs/memory_promotion_rules.md) 决定
 - **图片是硬门槛**:若启用图片生成且失败,本轮运行中断,memory 不受污染
+- **先恢复再处理新信**：未完成的发件批次优先恢复。生成或 SMTP 失败不改记忆；邮件确认发送后的记忆提交若中断，按固定批次恢复，不重新生成回复。
 - **归档留痕**:每次运行的输入、Stage 1/2 输出、生成的图片都保存在 `archive/YYYY-MM-DD/run-*/`
 
 > 📬 **看真实运行:** [**examples/conversation_keqing.cn.md**](examples/conversation_keqing.cn.md) 完整走一遍刻晴的 `init-once` 主动来信 + 第一轮一来一回——附每轮真实生成的配图,以及每封回信背后 Stage 1 记忆候选的可折叠「幕后」。([English](examples/conversation_keqing.en.md))
@@ -298,6 +299,8 @@ schedule:
 ```
 
 这表示从目标日期当天 22:00 到次日 01:00。次日 01:00 之后不会继续补发这个窗口内的任务。
+
+窗口长度必须至少等于一个 `check_every_minutes` 周期。随机目标会在截止时间前预留一个检查周期，避免正常定时检查也错过目标；系统休眠或延迟唤醒仍可能错过窗口。
 
 ### macOS (launchd)
 

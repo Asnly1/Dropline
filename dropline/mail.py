@@ -120,11 +120,7 @@ class IMAPInboundClient:
         allowlist = {sender.lower() for sender in allowlist_senders}
         matched_uids: list[int] = []
         for uid in uids:
-            try:
-                header_bytes = self._fetch_section(client, uid, FROM_HEADER_SECTION)
-            except RuntimeError as exc:
-                LOGGER.info("IMAP allowlist header scan skipped UID %s: %s", uid, exc)
-                continue
+            header_bytes = self._fetch_section(client, uid, FROM_HEADER_SECTION)
             from_email = _parse_from_header(header_bytes)
             if from_email in allowlist:
                 matched_uids.append(uid)
@@ -294,21 +290,14 @@ def _parse_received_at(value: str | None) -> str:
 def _extract_body(message: EmailMessage) -> tuple[str, str]:
     plain_parts: list[str] = []
     html_parts: list[str] = []
-    if message.is_multipart():
-        for part in message.walk():
-            if part.get_content_disposition() == "attachment":
-                continue
-            content_type = part.get_content_type()
-            if content_type == "text/plain":
-                plain_parts.append(_get_part_text(part))
-            elif content_type == "text/html":
-                html_parts.append(_html_to_text(_get_part_text(part)))
-    else:
-        payload = _get_part_text(message)
-        if message.get_content_type() == "text/html":
-            html_parts.append(_html_to_text(payload))
-        else:
-            plain_parts.append(payload)
+    for part in message.walk():
+        if part.get_content_disposition() == "attachment":
+            continue
+        content_type = part.get_content_type()
+        if content_type == "text/plain":
+            plain_parts.append(_get_part_text(part))
+        elif content_type == "text/html":
+            html_parts.append(_html_to_text(_get_part_text(part)))
     return "\n".join(item.strip() for item in plain_parts if item).strip(), "\n".join(
         item.strip() for item in html_parts if item
     ).strip()

@@ -410,6 +410,22 @@ class ConfigTests(unittest.TestCase):
                     with self.assertRaisesRegex(ValueError, "schedule.check_every_minutes"):
                         load_settings(config_path)
 
+    def test_schedule_window_must_allow_one_check_interval(self) -> None:
+        for start, end, accepted in (("20:00", "20:09", False), ("23:55", "00:04", False),
+                                     ("20:00", "20:00", False), ("23:55", "00:05", True)):
+            with self.subTest(start=start, end=end), tempfile.TemporaryDirectory() as tmp_dir:
+                root = Path(tmp_dir)
+                create_test_repo(root)
+                config_path = root / "config.yaml"
+                payload = yaml.safe_load(config_path.read_text(encoding="utf-8"))
+                payload["schedule"].update(window_start=start, window_end=end, check_every_minutes=10)
+                config_path.write_text(yaml.safe_dump(payload, allow_unicode=True), encoding="utf-8")
+                if accepted:
+                    self.assertEqual(load_settings(config_path).schedule.check_every_minutes, 10)
+                else:
+                    with self.assertRaisesRegex(ValueError, "schedule.check_every_minutes"):
+                        load_settings(config_path)
+
 
 if __name__ == "__main__":
     unittest.main()

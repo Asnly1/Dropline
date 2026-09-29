@@ -55,6 +55,59 @@ hello world
 
 
 class MailNormalizationTests(unittest.TestCase):
+    def test_binary_only_messages_preserve_attachments_without_blocking_following_text(self) -> None:
+        for maintype, subtype in (("image", "png"), ("application", "pdf")):
+            with self.subTest(content_type=f"{maintype}/{subtype}"):
+                binary = EmailMessage()
+                binary.set_content(b"binary data", maintype=maintype, subtype=subtype,
+                                   disposition="attachment", filename=f"file.{subtype}")
+                text = EmailMessage()
+                text.set_content("Next message")
+                messages = [normalize_inbound_message(RawInboundMessage(uid, message.as_bytes()))
+                            for uid, message in enumerate((binary, text), start=1)]
+                self.assertEqual(messages[0].body_text, "")
+                self.assertEqual(messages[0].attachments[0].content_type, f"{maintype}/{subtype}")
+                self.assertEqual(messages[0].attachments[0].size, len(b"binary data"))
+                self.assertEqual(messages[1].body_text, "Next message")
+
+    def test_single_part_and_multipart_use_the_same_body_types(self) -> None:
+        for subtype, content in (("plain", "hello"), ("html", "<p>hello</p>")):
+            for multipart in (False, True):
+                with self.subTest(subtype=subtype, multipart=multipart):
+                    message = EmailMessage()
+                    message.set_content(content, subtype=subtype)
+                    if multipart:
+                        message.add_attachment(b"file", maintype="application", subtype="pdf", filename="file.pdf")
+                    normalized = normalize_inbound_message(RawInboundMessage(1, message.as_bytes()))
+                    self.assertEqual(normalized.body_text, "hello")
+                    self.assertEqual(normalized.body_html_present, subtype == "html")
+
+    def test_failed_from_fetch_aborts_scan_and_same_cursor_can_retry(self) -> None:
+        fake_client = _FakeIMAPClient()
+        fake_client.search_results = {("UID", "21:*"): b"21 22"}
+        fake_client.header_payloads = {
+            21: b"From: User <user@example.com>\r\n\r\n",
+            22: b"From: Other <other@example.com>\r\n\r\n",
+        }
+        fake_client.fetch_payloads = {21: b"message-21"}
+        endpoint = MailEndpointConfig("imap.example.com", 993, True, "character", "secret", "INBOX")
+        client = IMAPInboundClient(endpoint)
+        original_uid = fake_client.uid
+
+        def failed_header(command, *args):
+            if command == "fetch" and args == ("21", mail_module.FROM_HEADER_SECTION):
+                return "NO", []
+            return original_uid(command, *args)
+
+        with patch("dropline.mail.imaplib.IMAP4_SSL", return_value=fake_client):
+            with patch.object(fake_client, "uid", side_effect=failed_header):
+                with self.assertRaisesRegex(RuntimeError, "Failed to fetch UID 21"):
+                    client.fetch_since(20, 0, ("user@example.com",))
+            self.assertEqual(fake_client.full_fetch_uids, [])
+            messages, highest_seen_uid = client.fetch_since(20, 0, ("user@example.com",))
+        self.assertEqual([message.imap_uid for message in messages], [21])
+        self.assertEqual(highest_seen_uid, 22)
+
     def test_normalize_inbound_message_prefers_plain_text_and_strips_quotes(self) -> None:
         normalized = normalize_inbound_message(RawInboundMessage(imap_uid=1, raw_bytes=RAW_EMAIL))
         self.assertEqual(normalized.message_id, "<msg-1@example.com>")

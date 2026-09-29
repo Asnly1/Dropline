@@ -1,17 +1,20 @@
 from __future__ import annotations
 
 import io
+import os
+import plistlib
 import subprocess
 import tempfile
 import unittest
+import venv
 from contextlib import redirect_stdout
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
 from dropline.install_scheduler import install_scheduler_command
-from dropline.launchd import LaunchdPaths
-from dropline.scheduler_support import build_scheduler_paths
+from dropline.launchd import LaunchdPaths, install_launchd_job
+from dropline.scheduler_support import build_scheduler_paths, resolve_python_executable
 from dropline.scheduler_install import install_scheduler, uninstall_scheduler
 from dropline.windows_task import (
     build_schtasks_create_command,
@@ -25,6 +28,33 @@ from tests.helpers import create_test_repo, load_test_settings
 
 
 class SchedulerInstallTests(unittest.TestCase):
+    @unittest.skipIf(os.name == "nt", "POSIX venv symlink regression")
+    def test_scheduler_artifacts_keep_venv_interpreter_identity(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            root = Path(tmp_dir)
+            environment = root / "venv"
+            venv.EnvBuilder(with_pip=False, symlinks=True).create(environment)
+            executable = environment / "bin" / "python"
+            for value in (str(executable), "python"):
+                with self.subTest(value=value), patch("shutil.which", return_value=str(executable)):
+                    self.assertEqual(resolve_python_executable(value), str(executable))
+            with patch("dropline.launchd.Path.home", return_value=root / "home"), patch(
+                "dropline.launchd.subprocess.run",
+            ) as launchctl:
+                paths = install_launchd_job(label="test", python_executable=str(executable),
+                                            repo_root=root, config_path=root / "config.yaml",
+                                            interval_minutes=10, no_load=True)
+                launchctl.assert_not_called()
+            payload = plistlib.loads(paths.install_plist_path.read_bytes())
+            scheduled_python = payload["ProgramArguments"][0]
+            self.assertEqual(scheduled_python, str(executable))
+            prefix = subprocess.check_output([scheduled_python, "-c", "import sys; print(sys.prefix)"], text=True).strip()
+            self.assertEqual(Path(prefix).resolve(), environment.resolve())
+            wrapper = render_windows_wrapper_script(repo_root=root, python_executable=str(executable),
+                                                    config_path=root / "config.yaml",
+                                                    stdout_log_path=root / "out.log", stderr_log_path=root / "err.log")
+            self.assertIn(f'"{executable}" -m dropline', wrapper)
+
     def test_build_scheduler_paths_rejects_path_like_task_names(self) -> None:
         for task_name in ("../evil", "/tmp/evil", "folder\\evil", "com..evil", ""):
             with self.subTest(task_name=task_name):

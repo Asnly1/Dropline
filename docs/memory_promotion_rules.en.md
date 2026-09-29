@@ -1,134 +1,53 @@
 ---
-version: 0.2
+version: 0.3
 principle: llm_proposes_code_decides
 status: active
 ---
 
-# memory_promotion_rules.en.md
+# Memory promotion rules
 
-## 1. General Principles
+`dropline/memory_policy.py` defines execution thresholds and bilingual runtime instructions; `models.py` defines candidate types. This document is for maintainers, not a static model input. Stage 1 and Stage 2 instructions are generated from the same policy.
 
-- The LLM extracts candidate memories; it does not directly own long-term memory writes.
-- Each time user mail is processed, classify the information first, then decide where it belongs.
-- Default to remembering less, not more; missing one item is better than turning a temporary emotion into a long-term fact.
-- A memory can enter long-term storage only if it clearly affects how letters should be written for more than the next 30 days.
+## Commit and recovery
 
-## 2. Memory Types
+The LLM proposes candidates; code decides promotion. Stage 2, image, and SMTP failures leave memory and episodes unchanged. After confirmed delivery, commit user memory, then character memory, then atomically mark consumption and run completion in SQLite.
 
-1. `user_profile`: stable user facts, stable preferences, long-term goals, and long-term stressors
-2. `relationship_memory`: names, agreements, shared jokes, shared memories, and unfinished conversation threads
-3. `user_episode`: events, moods, temporary frustrations, or short-term issues from today or the past few days
-4. `character_episode`: the character's recent tasks and short-term state
-5. `active_arc`: a continuous thread that has appeared repeatedly recently and is likely to continue
-6. `discard`: information that is not worth storing or is useful only in the moment
+An interrupted commit resumes before new mail, using the original batch and date without generating another reply. Each side's episode temporarily saves fixed `memory_updates`; successful writes clear them and set `memory_committed=true`. Retries cannot reopen quotas. Separate JSON files do not form a cross-file atomic transaction, so pending commits must finish before new work.
 
-## 3. Candidate Memory Output Format
+The project uses the current format with fresh data. Old episode `payload` fields and conflict notes without `occurrence_dates` are not converted.
 
-After receiving user mail, the LLM must output candidate memories first instead of writing files directly.
+## Candidates and sources
 
-Fields:
+Stage 1 accepts five types: `user_profile`, `relationship_memory`, `active_arc`, `user_episode`, and `discard`. Stage 2 produces `character_episode`; it is not a Stage 1 candidate type.
 
-- `content`: memory content
-- `type`: one of the six types above
-- `evidence`: quoted user wording or a summary
-- `confidence`: 0.0 ~ 1.0
-- `durability`: `transient` / `short` / `stable`
-- `why_it_matters`: why it may be useful later
-- `source_date`: YYYY-MM-DD
+Every candidate provides `content`, `type`, `evidence`, `confidence`, `durability`, `why_it_matters`, `source_message_id`, and `source_date`. Copy the full Message-ID of one actual email in this batch into source_message_id. With no inbound emails, emit no candidates.
 
-## 4. Promotion Rules
+The model's source_date is advisory. Code uses the referenced email's parsed date. A missing date contributes no independent date evidence and is not replaced with the processing date. Confidence is between 0 and 1; durability is transient, short, or stable. String arrays must contain strings, not coerced objects or numbers.
 
-### 4.1 Write to `user_profile.json`
+## Promotion conditions
 
-Only when at least one of the following is true:
+| Type | Enforced conditions |
+| --- | --- |
+| user_profile | Confidence >= 0.85 and stable; explicit remember/long-term evidence, or matching observations on 2 distinct email dates within 90 days |
+| relationship_memory | Confidence >= 0.8 and non-transient durability |
+| New user active_arc | Confidence >= 0.75, non-transient, matching observations on 2 distinct email dates within 7 days; matching existing arcs can be updated |
+| New character active_arc | Matching update suggestions on 2 consecutive calendar days; same-day sends and retries do not add days |
+| Episode | Store summaries and observations for continuity and later evidence checks |
 
-- The user explicitly says this is a long-term fact, stable preference, or long-term goal.
-- Similar information appears independently on at least 2 different dates.
-- It clearly affects future letter style or advice.
-- The user explicitly asks the system to remember it.
+Explicit remember/long-term detection uses bounded Chinese and English phrases defined in policy, not arbitrary language understanding. Models should not classify temporary emotions, speculation, or invented user facts as stable facts. Code enforces structure, confidence, dates, and quotas; it does not independently establish factual truth.
 
-### 4.2 Write to `relationship.md`
+Relationship facts go to `memory/relationship_memory.json`; static relationship.md and other character prompts remain read-only.
 
-Only record:
+## Quotas and conflicts
 
-- Names and relationship boundaries
-- Important agreements
-- Shared anniversaries and shared jokes
-- Repeated shared topics that affect the tone of communication
-- Nodes that define what the relationship is
+Each inbound email can add at most 2 user_profile entries, 1 relationship_memory entry, and 1 user active_arc. Quotas are counted separately by source_message_id. Updates do not consume new-entry quotas. Over-quota candidates remain in user episode observations without immediate promotion. Keep at most 2 active arcs overall.
 
-### 4.3 Write to `active_arc.json`
+Supported Chinese negation forms, including like/dislike, need/do-not-need, is/is-not, and no-longer, create a conflict note while retaining the old fact. The new value replaces it only after confirmation on 2 distinct actual email dates; the resolved conflict is then removed. Missing dates do not count.
 
-Keep only 1-2 entries, and each must satisfy:
+Negation normalization retains the predicate. This is bounded matching, not general semantic contradiction detection. A single explicit correction or a more specific statement does not automatically overwrite a fact.
 
-- It has appeared repeatedly within the past 7 days.
-- It is still unresolved.
-- It is very likely to be mentioned again.
+## Runtime limits
 
-Examples:
+Recent episodes supply context; historical files remain available for audit. No background weekly deduplication, automatic decay, 30-day deletion, or immediate superseded marking is implemented. Stage 2 can archive a resolved active arc; prior episodes and archives remain.
 
-- The user has recently been under continuous academic pressure.
-- The character is handling an ongoing matter.
-
-### 4.4 Write to `episode`
-
-- Same-day events, short-term emotions, one-off complaints, and temporary arrangements all go into `episode` first.
-- `episode` may be somewhat detailed, but it should be downweighted, archived, or deleted after 14-30 days.
-
-## 5. Content Explicitly Forbidden From Long-Term Promotion
-
-- One-off negative emotions, such as "I am so tired today" or "I am so annoyed today"
-- Angry words or self-negating labels, such as "I just cannot do anything"
-- Unconfirmed speculation
-- Assumptions about other people's motives
-- Personal facts invented by the model that the user never stated
-- Temporary judgments made only for comfort
-- Noisy details unrelated to long-term interaction
-
-## 6. Conflict Handling
-
-- When new information conflicts with old long-term memory, do not overwrite directly.
-- First write a `conflict_note` that records the old value, new value, source date, and confidence.
-- Overwrite the old value only when one of the following is true:
-  - The user explicitly corrects it.
-  - The new information appears repeatedly on at least 2 different dates.
-  - The new information is clearly more specific, and the old value has not been reconfirmed for a long time.
-- Current implementation: only the "repeated on at least 2 different dates" path is automated. Once the same `conflict_note` has accumulated 2 distinct occurrence dates, the new value overwrites the old entry and the conflict note is cleared. The "explicit user correction" and "more specific" paths are not yet automated.
-
-## 7. Quantity Limits
-
-### Per User Email
-
-- Add at most 0-2 `user_profile` entries.
-- Add at most 0-1 `relationship_memory` entry.
-- Add at most 0-1 `active_arc` entry.
-- Everything else goes to `episode` or `discard`.
-
-### Per Character Email
-
-- By default, write only `episode`.
-- Do not automatically promote what the character said into long-term facts.
-- Content may be upgraded to `active_arc` only if it repeats for 2-3 consecutive days and remains internally consistent.
-
-## 8. Special Constraints for Character-Side Content
-
-- What the character handled today is only a short-term episode by default.
-- New details improvised by the model must not pollute `persona.md`, `world_state.md`, or `cast_relations.md`.
-- If a character-added setting conflicts with an old file, it must first enter `conflict_note`; it must not directly overwrite the old file.
-
-## 9. Deletion and Downweighting
-
-- Resolved `active_arc` entries should be archived, not kept permanently.
-- Short-term preferences not mentioned again for 30 days should be downweighted.
-- Long-term memories explicitly negated by the user should immediately be marked as `superseded`.
-- Deduplicate weekly: merge semantically similar memories and keep the one that is more specific, newer, and better supported by evidence.
-
-## 10. Final Judgment Question
-
-When the model wants to write long-term memory, ask first:
-
-> Could this information still affect how the character writes to the user 30 days from now?
-
-- If not, it probably should not enter long-term memory.
-- If it is useful only today, put it in `episode`.
-- If it defines who the user is, what the relationship is, or what has been happening repeatedly, then consider promotion.
+SMTP acceptance and the local sent flag are not one transaction. Uncertain acceptance can cause duplicate delivery of the same Message-ID on retry. Batches already marked sent resume local commits without another send.

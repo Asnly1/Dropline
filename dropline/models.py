@@ -97,7 +97,7 @@ class UserDigest:
         return cls(
             main_event=_expect_string(payload, "main_event"),
             state=_expect_string(payload, "state"),
-            possible_needs=[str(item) for item in _expect_list(payload, "possible_needs")],
+            possible_needs=_expect_string_list(payload, "possible_needs"),
         )
 
     def to_dict(self) -> dict[str, Any]:
@@ -111,6 +111,7 @@ class CandidateMemory:
     confidence: float
     durability: str
     evidence: str
+    source_message_id: str
     why_it_matters: str = ""
     source_date: str = ""
 
@@ -128,14 +129,18 @@ class CandidateMemory:
         durability = _expect_string(payload, "durability")
         if durability not in CANDIDATE_MEMORY_DURABILITIES:
             raise ModelValidationError(f"Invalid candidate memory durability '{durability}'")
+        source_message_id = _expect_string(payload, "source_message_id")
+        if not source_message_id.strip():
+            raise ModelValidationError("Candidate memory requires non-empty source_message_id")
         return cls(
             content=_expect_string(payload, "content"),
             type=memory_type,
             confidence=float(confidence),
             durability=durability,
             evidence=_expect_string(payload, "evidence"),
-            why_it_matters=str(payload.get("why_it_matters", "")),
-            source_date=str(payload.get("source_date", "")),
+            source_message_id=source_message_id,
+            why_it_matters=_expect_string(payload, "why_it_matters"),
+            source_date=_expect_string(payload, "source_date"),
         )
 
     def to_dict(self) -> dict[str, Any]:
@@ -156,7 +161,7 @@ class Stage1Result:
             user_digest=UserDigest.from_dict(_expect_dict(payload, "user_digest")),
             candidate_memories=[CandidateMemory.from_dict(item) for item in _expect_list(payload, "candidate_memories")],
             emotional_priority=_expect_string(payload, "emotional_priority"),
-            open_loops=[str(item) for item in _expect_list(payload, "open_loops")],
+            open_loops=_expect_string_list(payload, "open_loops"),
         )
 
     def to_dict(self) -> dict[str, Any]:
@@ -635,46 +640,16 @@ class ConflictNote:
 
     @classmethod
     def from_dict(cls, payload: dict[str, Any]) -> "ConflictNote":
-        source_date = _expect_string(payload, "source_date")
-        occurrence_dates_raw = payload.get("occurrence_dates")
-        if isinstance(occurrence_dates_raw, list) and occurrence_dates_raw:
-            occurrence_dates = [str(item) for item in occurrence_dates_raw]
-        else:
-            occurrence_dates = [source_date] if source_date else []
         return cls(
             key=_expect_string(payload, "key"),
             memory_type=_expect_string(payload, "memory_type"),
             existing_content=_expect_string(payload, "existing_content"),
             new_content=_expect_string(payload, "new_content"),
             reason=_expect_string(payload, "reason"),
-            source_date=source_date,
+            source_date=_expect_string(payload, "source_date"),
             source_message_ids=[str(item) for item in payload.get("source_message_ids", [])],
             created_at=_expect_string(payload, "created_at"),
-            occurrence_dates=occurrence_dates,
-        )
-
-    def to_dict(self) -> dict[str, Any]:
-        return asdict(self)
-
-
-@dataclass(slots=True)
-class EpisodeRecord:
-    entry_id: str
-    batch_id: str
-    created_at: str
-    source_message_ids: list[str]
-    source_dates: list[str]
-    payload: dict[str, Any]
-
-    @classmethod
-    def from_dict(cls, payload: dict[str, Any]) -> "EpisodeRecord":
-        return cls(
-            entry_id=_expect_string(payload, "entry_id"),
-            batch_id=_expect_string(payload, "batch_id"),
-            created_at=_expect_string(payload, "created_at"),
-            source_message_ids=[str(item) for item in payload.get("source_message_ids", [])],
-            source_dates=[str(item) for item in payload.get("source_dates", [])],
-            payload=dict(payload.get("payload", {})),
+            occurrence_dates=_expect_string_list(payload, "occurrence_dates"),
         )
 
     def to_dict(self) -> dict[str, Any]:

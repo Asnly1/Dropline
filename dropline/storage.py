@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Any
 
 from .config import Settings, ensure_active_profile
+from .documents import write_json_file
 from .models import (
     GeneratedImage,
     NormalizedInboundMessage,
@@ -365,20 +366,6 @@ class StateStore:
             ).fetchone()
             return int(row["count"]) if row else 0
 
-    def mark_inbound_consumed(self, imap_uids: list[int], batch_id: str) -> None:
-        if not imap_uids:
-            return
-        scope = self._require_scope()
-        placeholders = ",".join("?" for _ in imap_uids)
-        with self._connect() as conn:
-            conn.execute(
-                (
-                    f"UPDATE inbound_messages SET consumed_batch_id = ? "
-                    f"WHERE character_slug = ? AND relationship_slug = ? AND imap_uid IN ({placeholders})"
-                ),
-                (batch_id, scope.character_slug, scope.relationship_slug, *imap_uids),
-            )
-
     def delete_inbound_message(self, imap_uid: int) -> bool:
         scope = self._require_scope()
         with self._connect() as conn:
@@ -478,6 +465,8 @@ class StateStore:
         image_path: Path | None,
         run_id: str,
         batch_id: str,
+        stage1_path: Path,
+        stage2_path: Path,
     ) -> None:
         self._record_outbound_message(
             message_id=message_id,
@@ -489,6 +478,8 @@ class StateStore:
             run_id=run_id,
             batch_id=batch_id,
             delivery_status=OUTBOUND_PENDING,
+            stage1_path=stage1_path,
+            stage2_path=stage2_path,
         )
 
     def _record_outbound_message(
@@ -503,11 +494,23 @@ class StateStore:
         run_id: str,
         batch_id: str,
         delivery_status: str,
+        stage1_path: Path | None = None,
+        stage2_path: Path | None = None,
     ) -> None:
         if delivery_status not in {OUTBOUND_PENDING, OUTBOUND_SENT}:
             raise ValueError(f"Unsupported outbound delivery status: {delivery_status}")
         scope = self._require_scope()
         with self._connect() as conn:
+            if delivery_status == OUTBOUND_PENDING:
+                if stage1_path is None or stage2_path is None:
+                    raise ValueError("Pending outbound requires both stage checkpoint paths.")
+                updated = conn.execute(
+                    "UPDATE runs SET stage1_path = ?, stage2_path = ? "
+                    "WHERE run_id = ? AND character_slug = ? AND relationship_slug = ?",
+                    (str(stage1_path), str(stage2_path), run_id, scope.character_slug, scope.relationship_slug),
+                ).rowcount
+                if updated != 1:
+                    raise RuntimeError("Cannot record pending outbound without its run checkpoint.")
             conn.execute(
                 """
                 INSERT OR REPLACE INTO outbound_messages(
@@ -563,6 +566,53 @@ class StateStore:
             return None
         latest_row = max(rows, key=lambda row: datetime.fromisoformat(str(row["sent_at"])))
         return self._build_stored_outbound_message(latest_row)
+
+    def get_unfinished_outbound_message(self) -> StoredOutboundMessage | None:
+        scope = self._require_scope()
+        with self._connect() as conn:
+            row = conn.execute(
+                """
+                SELECT o.* FROM outbound_messages AS o
+                JOIN runs AS r ON r.run_id = o.run_id
+                    AND r.character_slug = o.character_slug AND r.relationship_slug = o.relationship_slug
+                WHERE o.character_slug = ? AND o.relationship_slug = ? AND r.status != 'success'
+                ORDER BY r.started_at, o.message_id LIMIT 1
+                """,
+                (scope.character_slug, scope.relationship_slug),
+            ).fetchone()
+        return self._build_stored_outbound_message(row) if row else None
+
+    def complete_outbound_run(
+        self, *, message_id: str, run_id: str, imap_uids: list[int], finished_at: str,
+    ) -> None:
+        """Commit consumption and completion together after the memory writes succeed."""
+        scope = self._require_scope()
+        with self._connect() as conn:
+            outbound = conn.execute(
+                "SELECT run_id, batch_id FROM outbound_messages "
+                "WHERE message_id = ? AND character_slug = ? AND relationship_slug = ? AND delivery_status = ?",
+                (message_id, scope.character_slug, scope.relationship_slug, OUTBOUND_SENT),
+            ).fetchone()
+            if outbound is None:
+                raise RuntimeError("Cannot complete a batch without a sent outbound message.")
+            if imap_uids:
+                placeholders = ",".join("?" for _ in imap_uids)
+                conn.execute(
+                    "UPDATE inbound_messages SET consumed_batch_id = ? "
+                    f"WHERE character_slug = ? AND relationship_slug = ? AND imap_uid IN ({placeholders})",
+                    (outbound["batch_id"], scope.character_slug, scope.relationship_slug, *imap_uids),
+                )
+                conn.execute(
+                    "INSERT INTO kv_state(character_slug, relationship_slug, key, value) VALUES(?, ?, ?, ?) "
+                    "ON CONFLICT(character_slug, relationship_slug, key) DO UPDATE "
+                    "SET value = CAST(MAX(CAST(kv_state.value AS INTEGER), CAST(excluded.value AS INTEGER)) AS TEXT)",
+                    (scope.character_slug, scope.relationship_slug, "last_consumed_imap_uid", str(max(imap_uids))),
+                )
+            conn.execute(
+                "UPDATE runs SET status = 'success', finished_at = ?, error_stage = NULL "
+                "WHERE run_id IN (?, ?) AND character_slug = ? AND relationship_slug = ?",
+                (finished_at, outbound["run_id"], run_id, scope.character_slug, scope.relationship_slug),
+            )
 
     def delete_outbound_message(self, message_id: str) -> bool:
         scope = self._require_scope()
@@ -864,11 +914,7 @@ class StateStore:
         messages: list[NormalizedInboundMessage],
     ) -> Path:
         path = self.run_archive_dir(run_id, run_at) / "normalized_inbound_messages.json"
-        ensure_parent(path)
-        path.write_text(
-            json.dumps([message.to_dict() for message in messages], ensure_ascii=False, indent=2),
-            encoding="utf-8",
-        )
+        write_json_file(path, [message.to_dict() for message in messages])
         return path
 
     def save_outbound_raw(self, run_id: str, raw_bytes: bytes, sent_at: datetime) -> Path:
@@ -879,8 +925,7 @@ class StateStore:
 
     def save_stage_json(self, run_id: str, run_at: datetime, filename: str, payload: dict[str, Any]) -> Path:
         path = self.run_archive_dir(run_id, run_at) / filename
-        ensure_parent(path)
-        path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+        write_json_file(path, payload)
         return path
 
     def save_generated_image(self, run_id: str, run_at: datetime, image: GeneratedImage) -> Path:

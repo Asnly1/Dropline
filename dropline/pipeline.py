@@ -8,10 +8,9 @@ from email.parser import BytesParser
 from pathlib import Path
 from typing import Sequence
 
-from .config import Settings, load_settings, validate_live_settings
+from .config import Settings, validate_live_settings
 from .documents import load_json_file, read_optional_text, read_required_text
 from .llm import AIClient, build_ai_client
-from .llm_contracts import ENGLISH_OUTPUT_LANGUAGE
 from .mail import (
     IMAPInboundClient,
     InboundMailClient,
@@ -21,6 +20,7 @@ from .mail import (
     normalize_inbound_message,
 )
 from .memory import MemoryManager
+from .models import AttachmentMeta
 from .models import ModelValidationError, NormalizedInboundMessage, RunOutcome, Stage1Result, Stage2Result
 from .models import StoredOutboundMessage
 from .storage import OUTBOUND_PENDING, StateStore
@@ -56,6 +56,7 @@ class RunContext:
     image_generated: bool = False
     image_path: Path | None = None
     outbound_message_id: str | None = None
+    batch_now: datetime | None = None
 
 
 class PipelineService:
@@ -80,20 +81,30 @@ class PipelineService:
             self._log_step(context.run_id, 1, 8, "Waiting for run lock.")
             with self.dependencies.state_store.acquire_lock():
                 self._log_step(context.run_id, 1, 8, "Run lock acquired.")
+                unfinished = self.dependencies.state_store.get_unfinished_outbound_message()
+                if unfinished is not None:
+                    return self._resume_outbound_run(context, unfinished)
                 self._pull_inbound_for_run(context)
                 self._resolve_run_mode(context)
                 self._validate_inbound_batch(context)
                 existing_outbound = self.dependencies.state_store.get_outbound_message_for_batch(context.batch_id)
                 if existing_outbound is not None:
-                    if existing_outbound.delivery_status == OUTBOUND_PENDING:
-                        return self._retry_pending_outbound_run(context, existing_outbound)
-                    return self._finish_existing_outbound_run(context, existing_outbound)
+                    self.dependencies.state_store.complete_outbound_run(
+                        message_id=existing_outbound.message_id, run_id=context.run_id,
+                        imap_uids=[item.imap_uid for item in context.inbound_messages],
+                        finished_at=context.now.isoformat(),
+                    )
+                    return RunOutcome(
+                        success=True, run_id=context.run_id, mode=context.mode, batch_id=context.batch_id,
+                        outbound_message_id=existing_outbound.message_id,
+                        image_generated=bool(existing_outbound.image_path),
+                    )
 
                 stage1_result = self._run_stage1(context)
                 stage2_result = self._run_stage2(context, stage1_result)
                 self._maybe_generate_image(context, stage2_result)
                 self._send_outbound(context, stage2_result)
-                return self._finish_successful_run(context, stage2_result)
+                return self._finish_successful_run(context, stage1_result, stage2_result)
         except Exception as exc:  # noqa: BLE001
             return self._finish_failed_run(context, exc)
 
@@ -124,13 +135,6 @@ class PipelineService:
             inbound_count=len(context.inbound_messages),
             highest_seen_uid=context.highest_seen_uid,
         )
-        if context.inbound_messages:
-            self._log_step(context.run_id, 2, 8, "Archiving normalized inbound messages.")
-            self.dependencies.state_store.save_normalized_inbound_messages(
-                context.run_id,
-                context.now,
-                context.inbound_messages,
-            )
 
     def _resolve_run_mode(self, context: RunContext) -> None:
         context.mode = "reply" if context.inbound_messages else "initiative"
@@ -140,62 +144,55 @@ class PipelineService:
             now=context.now,
         )
         self.dependencies.state_store.update_run_context(context.run_id, mode=context.mode, batch_id=context.batch_id)
+        self.dependencies.state_store.save_normalized_inbound_messages(
+            context.run_id, context.now, context.inbound_messages,
+        )
         self._log_step(context.run_id, 3, 8, "Run mode resolved.", mode=context.mode, batch_id=context.batch_id)
 
-    def _finish_existing_outbound_run(
+    def _resume_outbound_run(
         self,
         context: RunContext,
         existing_outbound: StoredOutboundMessage,
     ) -> RunOutcome:
-        self._log_step(
-            context.run_id,
-            3,
-            8,
-            "Recorded outbound message already exists for batch; finalizing stored delivery.",
-            outbound_message_id=existing_outbound.message_id,
-        )
-        stage2_result = self._load_stage2_for_existing_outbound(existing_outbound)
-        self.dependencies.memory_manager.write_character_side(
-            stage2_result=stage2_result,
-            batch_id=context.batch_id,
-            now=context.now,
-        )
-        self._mark_inbound_consumed(context)
-        self.dependencies.state_store.finish_run(
-            context.run_id,
-            status="success",
-            finished_at=context.now.isoformat(),
-        )
-        return RunOutcome(
-            success=True,
-            run_id=context.run_id,
-            mode=context.mode,
-            batch_id=context.batch_id,
-            outbound_message_id=existing_outbound.message_id,
-            image_generated=bool(existing_outbound.image_path),
-        )
-
-    def _retry_pending_outbound_run(
-        self,
-        context: RunContext,
-        existing_outbound: StoredOutboundMessage,
-    ) -> RunOutcome:
-        self._log_step(
-            context.run_id,
-            7,
-            8,
-            "Pending outbound message already exists for batch; resending archived raw email.",
-            outbound_message_id=existing_outbound.message_id,
-        )
-        context.current_stage = "smtp"
+        context.current_stage = "recovery"
+        stored_run = self.dependencies.state_store.get_run(existing_outbound.run_id)
+        if stored_run is None or not stored_run.stage1_path or not stored_run.stage2_path:
+            raise RuntimeError("Outbound checkpoint is missing archived stage metadata.")
+        context.batch_id = existing_outbound.batch_id
+        context.mode = stored_run.mode
+        context.batch_now = datetime.fromisoformat(stored_run.started_at)
+        context.stage1_path = Path(stored_run.stage1_path)
+        context.stage2_path = Path(stored_run.stage2_path)
         context.outbound_message_id = existing_outbound.message_id
-        email_message = BytesParser(policy=policy.default).parsebytes(Path(existing_outbound.raw_path).read_bytes())
-        self.dependencies.outbound_client.send(email_message)
-        self.dependencies.state_store.mark_outbound_message_sent(
-            message_id=existing_outbound.message_id,
-            sent_at=context.now.isoformat(),
+        context.image_path = Path(existing_outbound.image_path) if existing_outbound.image_path else None
+        context.image_generated = context.image_path is not None
+        stage1_result = Stage1Result.from_dict(load_json_file(context.stage1_path, default=None))
+        stage2_result = Stage2Result.from_dict(load_json_file(context.stage2_path, default=None))
+        inbound_payload = load_json_file(
+            context.stage1_path.parent / "normalized_inbound_messages.json", default=None,
         )
-        return self._finish_existing_outbound_run(context, existing_outbound)
+        if not isinstance(inbound_payload, list):
+            raise RuntimeError("Outbound checkpoint is missing its inbound batch.")
+        context.inbound_messages = [
+            NormalizedInboundMessage(
+                message_id=item["message_id"], imap_uid=item["imap_uid"], from_email=item["from"],
+                subject=item["subject"], received_at=item["received_at"], body_text=item["body_text"],
+                body_html_present=item["body_html_present"],
+                attachments=[AttachmentMeta(**attachment) for attachment in item["attachments"]],
+                thread_message_id=item["thread_message_id"],
+            )
+            for item in inbound_payload
+        ]
+        self._validate_candidate_sources(context, stage1_result)
+        self.dependencies.state_store.update_run_context(context.run_id, mode=context.mode, batch_id=context.batch_id)
+        if existing_outbound.delivery_status == OUTBOUND_PENDING:
+            context.current_stage = "smtp"
+            email_message = BytesParser(policy=policy.default).parsebytes(Path(existing_outbound.raw_path).read_bytes())
+            self.dependencies.outbound_client.send(email_message)
+            self.dependencies.state_store.mark_outbound_message_sent(
+                message_id=existing_outbound.message_id, sent_at=context.now.isoformat(),
+            )
+        return self._finish_successful_run(context, stage1_result, stage2_result)
 
     def _run_stage1(self, context: RunContext) -> Stage1Result:
         context.current_stage = "stage1"
@@ -206,6 +203,7 @@ class PipelineService:
         )
         self._log_step(context.run_id, 4, 8, "Calling Stage 1.")
         stage1_result = self.dependencies.ai_client.generate_stage1(stage1_payload)
+        self._validate_candidate_sources(context, stage1_result)
         context.stage1_path = self.dependencies.state_store.save_stage_json(
             context.run_id,
             context.now,
@@ -213,16 +211,12 @@ class PipelineService:
             stage1_result.to_dict(),
         )
         self._log_step(context.run_id, 4, 8, "Stage 1 completed.", stage1_path=context.stage1_path.name)
-        if context.inbound_messages:
-            self._log_step(context.run_id, 4, 8, "Writing user-side memory.")
-            self.dependencies.memory_manager.write_user_side(
-                stage1_result=stage1_result,
-                batch_id=context.batch_id,
-                now=context.now,
-                source_message_ids=[item.message_id for item in context.inbound_messages],
-                source_dates=[item.received_at[:10] for item in context.inbound_messages if item.received_at],
-            )
         return stage1_result
+
+    def _validate_candidate_sources(self, context: RunContext, result: Stage1Result) -> None:
+        message_ids = {item.message_id for item in context.inbound_messages}
+        if any(candidate.source_message_id not in message_ids for candidate in result.candidate_memories):
+            raise ModelValidationError("Candidate memory source_message_id must identify a message in this batch.")
 
     def _run_stage2(self, context: RunContext, stage1_result: Stage1Result) -> Stage2Result:
         context.current_stage = "stage2"
@@ -295,6 +289,8 @@ class PipelineService:
             image_path=context.image_path,
             run_id=context.run_id,
             batch_id=context.batch_id,
+            stage1_path=context.stage1_path,
+            stage2_path=context.stage2_path,
         )
         self.dependencies.outbound_client.send(email_message)
         self.dependencies.state_store.mark_outbound_message_sent(
@@ -303,21 +299,27 @@ class PipelineService:
         )
         self._log_step(context.run_id, 7, 8, "Outbound email sent.", outbound_message_id=context.outbound_message_id)
 
-    def _finish_successful_run(self, context: RunContext, stage2_result: Stage2Result) -> RunOutcome:
+    def _finish_successful_run(
+        self, context: RunContext, stage1_result: Stage1Result, stage2_result: Stage2Result,
+    ) -> RunOutcome:
         context.current_stage = "pipeline"
-        self._log_step(context.run_id, 8, 8, "Writing character-side memory and updating state.")
+        self._log_step(context.run_id, 8, 8, "Committing memory and updating state.")
+        batch_now = context.batch_now or context.now
+        if context.inbound_messages:
+            self.dependencies.memory_manager.write_user_side(
+                stage1_result=stage1_result, batch_id=context.batch_id, now=batch_now,
+                source_message_dates={item.message_id: item.received_at[:10] for item in context.inbound_messages},
+            )
         self.dependencies.memory_manager.write_character_side(
             stage2_result=stage2_result,
             batch_id=context.batch_id,
-            now=context.now,
+            now=batch_now,
         )
-        self._mark_inbound_consumed(context)
-        self.dependencies.state_store.finish_run(
-            context.run_id,
-            status="success",
+        self.dependencies.state_store.complete_outbound_run(
+            message_id=context.outbound_message_id,
+            run_id=context.run_id,
+            imap_uids=[item.imap_uid for item in context.inbound_messages],
             finished_at=context.now.isoformat(),
-            stage1_path=str(context.stage1_path) if context.stage1_path else None,
-            stage2_path=str(context.stage2_path) if context.stage2_path else None,
         )
         self._log_step(
             context.run_id,
@@ -357,17 +359,6 @@ class PipelineService:
             outbound_message_id=context.outbound_message_id,
             image_generated=context.image_generated,
         )
-
-    def _mark_inbound_consumed(self, context: RunContext) -> None:
-        consumed_uids = [item.imap_uid for item in context.inbound_messages]
-        self.dependencies.state_store.mark_inbound_consumed(
-            consumed_uids,
-            batch_id=context.batch_id,
-        )
-        highest_consumed_uid = max(consumed_uids, default=0)
-        if highest_consumed_uid > 0:
-            current_uid = self.dependencies.state_store.get_last_consumed_imap_uid()
-            self.dependencies.state_store.set_last_consumed_imap_uid(max(current_uid, highest_consumed_uid))
 
     def _log_step(self, run_id: str, step: int, total: int, message: str, **fields: object) -> None:
         suffix = ""
@@ -463,15 +454,6 @@ class PipelineService:
         context.current_stage = "validation"
         raise ModelValidationError("Reply batch contains multiple senders; refusing to merge messages into one reply.")
 
-    def _load_stage2_for_existing_outbound(self, existing_outbound: StoredOutboundMessage) -> Stage2Result:
-        stored_run = self.dependencies.state_store.get_run(existing_outbound.run_id)
-        if stored_run is None or not stored_run.stage2_path:
-            raise RuntimeError("Recorded outbound message is missing archived stage2 metadata.")
-        payload = load_json_file(Path(stored_run.stage2_path), default=None)
-        if not isinstance(payload, dict):
-            raise RuntimeError("Archived stage2 metadata is missing or malformed.")
-        return Stage2Result.from_dict(payload)
-
     def _is_first_run_bootstrap(self) -> bool:
         return self.dependencies.state_store.get_last_consumed_imap_uid() == 0 and not self.dependencies.state_store.has_outbound_messages()
 
@@ -487,7 +469,6 @@ class PipelineService:
             "mode": mode,
             "generated_at": now.isoformat(),
             "docs": {
-                "memory_promotion_rules": read_required_text(self._memory_promotion_rules_path()),
                 "relationship": read_required_text(docs.relationship),
                 "user_profile": read_optional_text(docs.user_profile),
                 "relationship_memory": read_optional_text(docs.relationship_memory),
@@ -503,13 +484,6 @@ class PipelineService:
             ),
             "inbound_messages": [item.to_dict() for item in inbound_messages],
         }
-
-    def _memory_promotion_rules_path(self) -> Path:
-        default_path = self.settings.documents.memory_promotion_rules
-        if self.settings.llm.language != ENGLISH_OUTPUT_LANGUAGE:
-            return default_path
-        english_path = default_path.with_name("memory_promotion_rules.en.md")
-        return english_path if english_path.exists() else default_path
 
     def _build_stage2_payload(
         self,
@@ -588,11 +562,6 @@ class PipelineService:
             state_store=StateStore(settings),
             memory_manager=MemoryManager(settings),
         )
-
-
-def build_pipeline(config_path: str = "config.yaml", dependencies: PipelineDependencies | None = None) -> PipelineService:
-    settings = load_settings(config_path)
-    return PipelineService(settings, dependencies=dependencies)
 
 
 def _classify_error(exc: Exception, *, current_stage: str) -> str:

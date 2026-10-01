@@ -14,7 +14,7 @@ from .models import (
     Stage1Result,
     Stage2Result,
 )
-from .provider_registry import get_provider_text_model
+from .provider_registry import get_stage_text_model
 
 
 CHINESE_OUTPUT_LANGUAGE = "简体中文"
@@ -433,11 +433,11 @@ class StructuredTaskSpec:
 
 
 def _stage1_model(settings: Settings) -> str:
-    return get_provider_text_model(settings, settings.llm.stage1.provider)
+    return get_stage_text_model(settings, "stage1")
 
 
 def _stage2_model(settings: Settings) -> str:
-    return get_provider_text_model(settings, settings.llm.stage2.provider)
+    return get_stage_text_model(settings, "stage2")
 
 
 STAGE1_TASK = StructuredTaskSpec(

@@ -36,11 +36,15 @@ llm:
   language: "简体中文"
   stage1:
     provider: "openai"
+    # Optional model override; otherwise uses openai.text_model.
+    # Use `set-model` in the dropline interactive shell to select one.
   stage2:
     provider: "openai"
+    # May use a different model from stage1, even with the same provider.
   image:
     enabled: true
     provider: "openai"
+    # Optional model override; otherwise uses openai.image_model.
 
 # Optional subscription provider: set stage1/stage2/image.provider to "codex_cli".
 # Use an absolute executable path for scheduled jobs. No API key or image_model.

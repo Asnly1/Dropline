@@ -352,18 +352,56 @@ schtasks /Delete /TN "dropline" /F
 | DeepSeek        | `deepseek-v4-pro`              | —                            |
 | GLM (智谱)      | `GLM-5.2`                      | —                            |
 
-> 以上是 `config.yaml` 里预填的默认模型,你可以随时改 `<provider>.text_model` / `image_model` 切换到别的版本。
+> 以上是预填默认值，不是实时模型目录。可以用下方的 `models` 和 `set-model` 命令查询并选择模型。
 
 配置原则:
 
 - `llm.stage1.provider` / `llm.stage2.provider` 决定**文本** provider
 - `llm.image.provider` 决定**图片** provider
 - 只需要配置当前 `llm.stage1.provider`、`llm.stage2.provider`,以及启用图片时的 `llm.image.provider`
-- API provider 需要 `api_key` 和 `text_model`；启用图片的 API provider 还需要 `image_model`。Codex CLI 和 Claude CLI 分别使用已保存的 ChatGPT、Claude 订阅登录态；Antigravity CLI 使用已保存的 Google 登录态。
+- API provider 需要 `api_key`。两阶段文本分别使用 `llm.stage1.model` / `llm.stage2.model`，未指定时使用 `<provider>.text_model`；图片使用 `llm.image.model`，未指定时使用 `<provider>.image_model`。Codex CLI 和 Claude CLI 分别使用已保存的 ChatGPT、Claude 订阅登录态；Antigravity CLI 使用已保存的 Google 登录态。
 - 未使用 provider 块可以删除,也可以保留占位;缺 `api_key` / 模型字段不会阻塞启动,等切换 provider 时再补齐
 - `llm.image.enabled=false` 时完全跳过图片生成,Stage 2 也不再要求输出 `scene_card`
 
 ---
+
+### 在 CLI 中查询和选择模型
+
+```bash
+# 查看当前选择和可用 provider，不联网
+python3 -m dropline models
+# 查询厂商模型列表，并按名称筛选
+python3 -m dropline models --provider openai --search gpt
+python3 -m dropline models --provider gemini --kind image
+python3 -m dropline models --provider codex_cli
+
+# 交互选择：进入后输入 set-model，依次按编号选择阶段、provider 和模型
+python3 -m dropline
+# dropline> set-model
+
+# 直接指定模型；示例使用自动跟随推荐版本的 Claude CLI 别名
+python3 -m dropline set-model --stage stage1 --provider claude_cli --model haiku
+python3 -m dropline set-model --stage stage2 --provider claude_cli --model sonnet
+# 图片选择使用 --stage image --provider NAME --model ID，并同时启用图片
+# 关闭图片：
+python3 -m dropline set-model --stage image --disable
+```
+
+两个命令均支持 `--config PATH`。选择结果写入 `llm.<stage>.provider` 和 `llm.<stage>.model`，同一家 provider 的 Stage 1、Stage 2 可以使用不同模型；角色与关系生成跟随 Stage 2。旧配置继续使用 provider 块中的默认模型。图片选择 `codex_cli` 时，所选模型负责调用内置 Image Gen 工具，不是独立的图片模型 ID。
+
+| Provider | 查询来源 |
+| --- | --- |
+| OpenAI、Gemini、Anthropic、Grok、Qwen、DeepSeek | 使用配置中的 API key 查询官方模型接口，自动遍历分页 |
+| Codex CLI | 本机 `app-server model/list`，沿用已保存登录态和配置的 `codex_home`；Codex 可能使用自身的目录缓存 |
+| Antigravity CLI | 本机 `agy models` |
+| Claude CLI | `haiku`、`sonnet`、`opus` 自动跟随推荐版本的别名，不是实时账号模型列表 |
+| GLM、豆包 | 从官方目录页提取模型 ID；页面结构变化或访问限制可能导致查询失败 |
+
+查询不会调用文本或图片生成接口，也不会发送邮件。结果会显示来源，但不代表账号一定有权限，也不保证支持结构化输出及 dropline 当前使用的全部参数。图片候选限定在现有适配器范围内，例如 Gemini 的 `generateContent`、OpenAI 的 GPT Image，不包含 Imagen 或 DALL-E。程序不会自动升级模型；未列出的模型和豆包私有 `ep-...` 接入点可通过 `--model ID` 直接设置。
+
+**查询限制：** 2026-09-30 验证时，豆包公开目录未返回可提取的模型 ID；遇到此情况可直接指定 `--model ID`。Claude CLI 别名可以避免固定版本的维护，但不会列出具体版本 ID。官方来源：[OpenAI](https://platform.openai.com/docs/api-reference/models/list)、[Gemini](https://ai.google.dev/api/models)、[Anthropic](https://docs.anthropic.com/en/api/models-list)、[xAI](https://docs.x.ai/developers/rest-api-reference/inference/models)、[千问](https://help.aliyun.com/zh/model-studio/list-models)、[DeepSeek](https://api-docs.deepseek.com/api/list-models)、[Claude 别名](https://code.claude.com/docs/en/model-config)、[GLM](https://docs.bigmodel.cn/cn/guide/start/model-overview)、[豆包](https://www.volcengine.com/docs/82379/1593703)。
+
+API key 和 CLI 登录态仍需单独配置。保存时检查配置结构和 provider 能力，不验证认证，也不发起收费的生成请求。配置以原子替换方式写入，保留无关配置值和文件权限；YAML 注释和排版会被重新格式化。取消、查询失败或配置校验失败时不修改文件。已启动的常驻进程需要重启才能加载新选择。
 
 ### 使用 Antigravity CLI
 
@@ -516,6 +554,7 @@ python3 -m dropline
 
 | 命令                                        | 说明                                                                       |
 | ------------------------------------------- | -------------------------------------------------------------------------- |
+| `models` / `set-model` | 查询模型目录，分别选择各阶段的 provider 和模型 |
 | `list`                                      | 列出所有角色与关系                                                         |
 | `show-active`                               | 显示当前 active profile                                                    |
 | `show-inbox` / `show-outbox`                | 查看当前 session 的收/发件箱                                               |

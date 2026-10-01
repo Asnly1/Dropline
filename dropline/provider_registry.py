@@ -155,6 +155,11 @@ def get_provider_text_model(settings: Settings, provider: str) -> str:
     return provider_settings.text_model
 
 
+def get_stage_text_model(settings: Settings, stage_name: str) -> str:
+    stage = getattr(settings.llm, stage_name)
+    return stage.model or get_provider_text_model(settings, stage.provider)
+
+
 def get_provider_image_model(settings: Settings, provider: str) -> str:
     spec = get_provider_spec(provider)
     if not spec.supports(IMAGE_CAPABILITY):

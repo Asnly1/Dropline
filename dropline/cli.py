@@ -12,6 +12,7 @@ from typing import Callable, Sequence, TextIO
 
 from . import init_state, install_scheduler, profiles, reset_dev_state, run_once, scheduler_tick, stale_runs, uninstall_scheduler
 from .config import load_settings, resolve_repo_root_from_config
+from . import model_selection
 from .scheduler_support import DEFAULT_SCHEDULER_TASK_NAME
 from .profile_manager import (
     character_display_name,
@@ -150,6 +151,19 @@ def _configure_logging_from_config(config_path: str, *, require_active_profile: 
 
 def _handle_list(args: argparse.Namespace) -> int:
     return profiles.list_profiles(args.config)
+
+
+def _handle_models(args: argparse.Namespace) -> int:
+    return model_selection.show_models(
+        args.config, provider=args.provider, kind=args.kind, search=args.search, output=args._output,
+    )
+
+
+def _handle_set_model(args: argparse.Namespace) -> int:
+    return model_selection.set_model(
+        args.config, stage=args.stage, provider=args.provider, model=args.model,
+        disable=args.disable, input_fn=args._input_fn, output=args._output,
+    )
 
 
 def _handle_show_active(args: argparse.Namespace) -> int:
@@ -312,6 +326,29 @@ CONFIG_OPTION = OptionSpec(("--config",), "config", "Path to config.yaml", defau
 
 
 COMMAND_SPECS = (
+    CommandSpec(
+        name="models",
+        help="Show selected models or query a provider's model catalog.",
+        handler=_handle_models,
+        options=(
+            CONFIG_OPTION,
+            OptionSpec(("--provider",), "provider", "Provider to query", metavar="NAME"),
+            OptionSpec(("--kind",), "kind", "text or image", default="text", metavar="KIND"),
+            OptionSpec(("--search",), "search", "Filter model IDs by substring", default="", metavar="TEXT"),
+        ),
+    ),
+    CommandSpec(
+        name="set-model",
+        help="Select a provider and model for one stage.",
+        handler=_handle_set_model,
+        options=(
+            CONFIG_OPTION,
+            OptionSpec(("--stage",), "stage", "stage1, stage2, or image", metavar="STAGE"),
+            OptionSpec(("--provider",), "provider", "Provider name", metavar="NAME"),
+            OptionSpec(("--model",), "model", "Model ID; choose from a catalog in the interactive shell", metavar="ID"),
+            OptionSpec(("--disable",), "disable", "Disable images; requires --stage image", default=False, action="store_true"),
+        ),
+    ),
     CommandSpec(
         name="list",
         help="List character, relationship, and session profiles.",
@@ -858,7 +895,12 @@ def execute_command(
         print(f"Runtime error: {exc}", file=output)
         return 1
     try:
+        args._output = output
+        args._input_fn = input_fn if interactive else None
         return spec.handler(args)
+    except (EOFError, KeyboardInterrupt):
+        print("\nCommand cancelled.", file=output)
+        return 1
     except ValueError as exc:
         print(f"Configuration error: {exc}", file=output)
         return 1

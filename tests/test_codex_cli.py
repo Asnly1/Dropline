@@ -212,6 +212,13 @@ class CodexCLITests(unittest.TestCase):
         self.assertEqual(image.image_bytes, pipeline_fixtures.PNG_BYTES)
         self.assertIn(scene["location"], image.prompt_text)
 
+        client.settings = replace(self.settings, llm=replace(
+            self.settings.llm, image=replace(self.settings.llm.image, model="custom-image-controller"),
+        ))
+        with patch.object(client, "_run", return_value=(None, "test-thread")) as generate:
+            client.generate_image(SceneCard.from_dict(scene))
+        self.assertEqual(generate.call_args.kwargs["model"], "custom-image-controller")
+
     def test_adapter_image_error_leaves_delivery_and_memory_uncommitted(self) -> None:
         pipeline, store, outbound = pipeline_fixtures.PipelineTests()._build_pipeline(self.root)
         ai = pipeline.dependencies.ai_client

@@ -353,16 +353,54 @@ schtasks /Delete /TN "dropline" /F
 | DeepSeek  | `deepseek-v4-pro`              | —                            |
 | GLM       | `GLM-5.2`                      | —                            |
 
-> These are the models pre-filled in `config.yaml` — swap `<provider>.text_model` / `image_model` to use a different version any time.
+> These are pre-filled defaults, not a live model catalog. Use `models` and `set-model` below to discover and select models from the CLI.
 
 Config rules:
 
 - `llm.stage1.provider` / `llm.stage2.provider` choose the **text** provider
 - `llm.image.provider` chooses the **image** provider
 - You only need to configure the active `llm.stage1.provider`, `llm.stage2.provider`, and, when images are enabled, `llm.image.provider`
-- API providers need `api_key` and `text_model`; an active API image provider also needs `image_model`. Codex CLI and Claude CLI use their saved ChatGPT and Claude subscription logins; Antigravity CLI uses its saved Google login.
+- API providers need `api_key`. Each text stage uses its own `llm.stage1.model` / `llm.stage2.model`, falling back to `<provider>.text_model` when omitted. Images use `llm.image.model`, falling back to `<provider>.image_model`. Codex CLI and Claude CLI use their saved ChatGPT and Claude subscription logins; Antigravity CLI uses its saved Google login.
 - Unused provider blocks may be deleted or left as placeholders. Missing `api_key` / model fields there will not block startup; fill them in when switching providers
 - When `llm.image.enabled=false`, image generation is skipped entirely and Stage 2 no longer needs to emit a `scene_card`
+
+### Discover and select models from the CLI
+
+```bash
+# Show current choices and supported providers (no network request)
+python3 -m dropline models
+# Query a provider and optionally filter the returned IDs
+python3 -m dropline models --provider openai --search gpt
+python3 -m dropline models --provider gemini --kind image
+python3 -m dropline models --provider codex_cli
+
+# Interactive selection: enter set-model, then choose stage, provider, and model by number
+python3 -m dropline
+# dropline> set-model
+
+# Direct selection using rolling Claude CLI aliases; no catalog or inference request
+python3 -m dropline set-model --stage stage1 --provider claude_cli --model haiku
+python3 -m dropline set-model --stage stage2 --provider claude_cli --model sonnet
+# To select an image provider, use --stage image --provider NAME --model ID
+# This also enables images. Disable them separately:
+python3 -m dropline set-model --stage image --disable
+```
+
+Both commands accept `--config PATH`. Selection writes `llm.<stage>.provider` and `llm.<stage>.model`, so Stage 1 and Stage 2 can use different models from the same provider. Role and relationship generation follow Stage 2's model. Existing configurations continue to use provider defaults. With `codex_cli` images, the selected model runs the Image Gen tool; it is not a separate image model ID.
+
+| Provider | Model discovery source |
+| --- | --- |
+| OpenAI, Gemini, Anthropic, Grok, Qwen, DeepSeek | Official model-list API, using the configured provider API key; paginated APIs are traversed |
+| Codex CLI | Local `app-server model/list`, using its saved login and configured `codex_home`; Codex may use its own catalog cache |
+| Antigravity CLI | Local `agy models` |
+| Claude CLI | `haiku`, `sonnet`, `opus` rolling aliases; these follow Claude's recommended versions and are not a live account catalog |
+| GLM, Doubao | Model ID extraction from official catalog pages; page changes or access restrictions can prevent discovery |
+
+Catalog commands do not call a text/image generation endpoint or send mail. Results include their source and remain candidates: account access, structured output support, and compatibility with dropline's generation parameters are not tested by listing. Image candidates are restricted to the existing adapters (for example, Gemini `generateContent`, not Imagen; OpenAI GPT Image, not DALL-E). No model is automatically upgraded. Use `--model ID` for an unlisted model or a private Doubao `ep-...` endpoint.
+
+**Discovery limits:** Doubao's public catalog returned no extractable IDs during verification on 2026-09-30; use direct `--model ID` selection if this persists. Claude CLI aliases avoid pinned version maintenance but do not enumerate exact version IDs. Official sources: [OpenAI](https://platform.openai.com/docs/api-reference/models/list), [Gemini](https://ai.google.dev/api/models), [Anthropic](https://docs.anthropic.com/en/api/models-list), [xAI](https://docs.x.ai/developers/rest-api-reference/inference/models), [Qwen](https://help.aliyun.com/zh/model-studio/list-models), [DeepSeek](https://api-docs.deepseek.com/api/list-models), [Claude aliases](https://code.claude.com/docs/en/model-config), [GLM](https://docs.bigmodel.cn/cn/guide/start/model-overview), [Doubao](https://www.volcengine.com/docs/82379/1593703).
+
+Configure API keys or saved CLI logins separately. Saving validates configuration structure and provider capabilities, but does not test authentication or charge for a generation call. It atomically replaces the YAML file, preserving unrelated values and file permissions; YAML comments and formatting are normalized. Cancellation, failed discovery, or validation failure leaves the file unchanged. Restart any running long-lived process to load the new choices.
 
 ### Antigravity CLI provider
 
@@ -517,6 +555,7 @@ python3 -m dropline
 
 | Command                                     | Description                                                                                         |
 | ------------------------------------------- | --------------------------------------------------------------------------------------------------- |
+| `models` / `set-model` | Query model catalogs and select the provider/model independently for each stage |
 | `list`                                      | List all characters and relationships                                                               |
 | `show-active`                               | Print the current active profile                                                                    |
 | `show-inbox` / `show-outbox`                | Show current session's inbox / outbox                                                               |

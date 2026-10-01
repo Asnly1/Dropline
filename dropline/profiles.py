@@ -12,7 +12,7 @@ from .llm import build_profile_generation_client
 from .llm_contracts import CHINESE_OUTPUT_LANGUAGE, ENGLISH_OUTPUT_LANGUAGE
 from .memory import MemoryManager
 from .models import CharacterProfileDraft, RelationshipProfileDraft
-from .provider_registry import get_provider_text_model
+from .provider_registry import get_stage_text_model
 from .profile_manager import (
     CharacterProfileMeta,
     RelationshipProfileMeta,
@@ -716,7 +716,7 @@ def generate_character_profile(config_path: str, *, work_title: str | None, char
         5,
         "Profile generation client ready.",
         provider=settings.llm.stage2.provider,
-        model=get_provider_text_model(settings, settings.llm.stage2.provider),
+        model=get_stage_text_model(settings, "stage2"),
     )
     _log_profile_step(profile_label, 3, 5, "Requesting character profile draft from LLM.")
     draft = client.generate_character_profile(
@@ -785,7 +785,7 @@ def generate_relationship_profile(
         6,
         "Profile generation client ready.",
         provider=settings.llm.stage2.provider,
-        model=get_provider_text_model(settings, settings.llm.stage2.provider),
+        model=get_stage_text_model(settings, "stage2"),
     )
     _log_profile_step(profile_label, 3, 6, "Loading character prompt documents.")
     character_prompt_docs = _load_character_prompt_docs(repo_root, character.slug)

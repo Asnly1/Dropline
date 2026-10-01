@@ -96,7 +96,7 @@ class AIClient(Protocol):
 
 
 def _image_model(settings: Settings) -> str:
-    return get_provider_image_model(settings, settings.llm.image.provider)
+    return settings.llm.image.model or get_provider_image_model(settings, settings.llm.image.provider)
 
 
 def _import_google_genai():

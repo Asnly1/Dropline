@@ -156,7 +156,8 @@ class CodexCLIClient(StructuredJSONClient):
             "do not copy or move files yourself. Report failure if the built-in tool fails."
         )
         _, thread_id = self._run(
-            instructions=instructions, payload={"image_prompt": prompt}, model=self.config.text_model, image=True,
+            instructions=instructions, payload={"image_prompt": prompt},
+            model=self.settings.llm.image.model or self.config.text_model, image=True,
         )
         return GeneratedImage(prompt_text=prompt, image_bytes=_read_generated_png(self.codex_home, thread_id))
 

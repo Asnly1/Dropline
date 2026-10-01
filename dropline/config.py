@@ -88,12 +88,14 @@ class StorageConfig:
 @dataclass(frozen=True, slots=True)
 class LLMStageConfig:
     provider: str
+    model: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
 class LLMImageConfig:
     enabled: bool
     provider: str
+    model: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -341,6 +343,7 @@ def _load_schedule_config(payload: dict[str, Any]) -> ScheduleConfig:
 def _load_stage_config(payload: dict[str, Any], path: str) -> LLMStageConfig:
     return LLMStageConfig(
         provider=_require_string(payload, "provider", f"{path}.provider").lower(),
+        model=_optional_string(payload, "model", f"{path}.model"),
     )
 
 
@@ -350,7 +353,7 @@ def _load_image_config(payload: dict[str, Any], path: str) -> LLMImageConfig:
         provider = _require_string(payload, "provider", f"{path}.provider").lower()
     else:
         provider = (_optional_string(payload, "provider", f"{path}.provider") or "").lower()
-    return LLMImageConfig(enabled=enabled, provider=provider)
+    return LLMImageConfig(enabled=enabled, provider=provider, model=_optional_string(payload, "model", f"{path}.model"))
 
 
 def _load_provider_settings(
@@ -358,6 +361,7 @@ def _load_provider_settings(
     path: str,
     *,
     require_image_model: bool = False,
+    require_text_model: bool = True,
 ) -> ProviderSettings | CodexCLISettings | ClaudeCLISettings | AntigravityCLISettings:
     if path in {"claude_cli", "antigravity_cli"}:
         settings_type = ClaudeCLISettings if path == "claude_cli" else AntigravityCLISettings
@@ -403,7 +407,10 @@ def _load_provider_settings(
         )
     return ProviderSettings(
         api_key=_require_string(payload, "api_key", f"{path}.api_key"),
-        text_model=_require_string(payload, "text_model", f"{path}.text_model"),
+        text_model=(
+            _require_string(payload, "text_model", f"{path}.text_model")
+            if require_text_model else _optional_string(payload, "text_model", f"{path}.text_model") or ""
+        ),
         image_model=(
             _require_string(payload, "image_model", f"{path}.image_model")
             if require_image_model
@@ -516,7 +523,10 @@ def _load_provider_settings_for_llm(
         providers[spec.name] = _load_provider_settings(
             provider_payload,
             spec.name,
-            require_image_model="image_model" in spec.required_paths(capability),
+            require_image_model="image_model" in spec.required_paths(capability) and not llm.image.model,
+            require_text_model=any(
+                stage.provider == provider_name and not stage.model for stage in (llm.stage1, llm.stage2)
+            ) or (provider_name == "codex_cli" and llm.image.enabled and not llm.image.model),
         )
 
     for provider_name, spec in PROVIDER_SPECS.items():
@@ -563,8 +573,14 @@ def validate_live_settings(settings: Settings) -> None:
         if not spec.supports(capability):
             missing_fields.add(f"{path}.provider({provider} lacks image support)")
             return
+        stage = getattr(settings.llm, path.rsplit(".", 1)[-1])
         for required_name in spec.required_paths(capability):
-            require(f"{spec.name}.{required_name}", getattr(provider_settings, required_name))
+            if required_name == "text_model" and capability == IMAGE_CAPABILITY and provider != "codex_cli":
+                continue
+            if required_name in {"text_model", "image_model"} and stage.model:
+                require(f"{path}.model", stage.model)
+            else:
+                require(f"{spec.name}.{required_name}", getattr(provider_settings, required_name))
         if isinstance(provider_settings, ProviderSettings):
             require_api_key(spec.name, provider_settings.api_key)
 

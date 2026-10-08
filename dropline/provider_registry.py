@@ -27,89 +27,21 @@ class ProviderSpec:
         return self.common_required_paths
 
 
+TEXT = frozenset({TEXT_CAPABILITY})
+TEXT_IMAGE = frozenset({TEXT_CAPABILITY, IMAGE_CAPABILITY})
+
 PROVIDER_SPECS: dict[str, ProviderSpec] = {
-    "antigravity_cli": ProviderSpec(
-        name="antigravity_cli",
-        label="Antigravity CLI",
-        client_builder_path="dropline.antigravity_cli:AntigravityCLIClient",
-        capabilities=frozenset({TEXT_CAPABILITY}),
-        common_required_paths=("text_model", "executable"),
-    ),
-    "claude_cli": ProviderSpec(
-        name="claude_cli",
-        label="Claude CLI",
-        client_builder_path="dropline.claude_cli:ClaudeCLIClient",
-        capabilities=frozenset({TEXT_CAPABILITY}),
-        common_required_paths=("text_model", "executable"),
-    ),
-    "codex_cli": ProviderSpec(
-        name="codex_cli",
-        label="Codex CLI",
-        client_builder_path="dropline.codex_cli:CodexCLIClient",
-        capabilities=frozenset({TEXT_CAPABILITY, IMAGE_CAPABILITY}),
-        common_required_paths=("text_model", "executable"),
-    ),
-    "openai": ProviderSpec(
-        name="openai",
-        label="OpenAI",
-        client_builder_path="dropline.llm:OpenAIBackedClient",
-        capabilities=frozenset({TEXT_CAPABILITY, IMAGE_CAPABILITY}),
-        common_required_paths=("text_model",),
-        image_required_paths=("image_model",),
-    ),
-    "gemini": ProviderSpec(
-        name="gemini",
-        label="Gemini",
-        client_builder_path="dropline.llm:GeminiBackedClient",
-        capabilities=frozenset({TEXT_CAPABILITY, IMAGE_CAPABILITY}),
-        common_required_paths=("text_model",),
-        image_required_paths=("image_model",),
-    ),
-    "anthropic": ProviderSpec(
-        name="anthropic",
-        label="Anthropic",
-        client_builder_path="dropline.llm:AnthropicBackedClient",
-        capabilities=frozenset({TEXT_CAPABILITY}),
-        common_required_paths=("text_model",),
-    ),
-    "grok": ProviderSpec(
-        name="grok",
-        label="Grok",
-        client_builder_path="dropline.llm:GrokBackedClient",
-        capabilities=frozenset({TEXT_CAPABILITY, IMAGE_CAPABILITY}),
-        common_required_paths=("text_model",),
-        image_required_paths=("image_model",),
-    ),
-    "qwen": ProviderSpec(
-        name="qwen",
-        label="Qwen",
-        client_builder_path="dropline.llm:QwenBackedClient",
-        capabilities=frozenset({TEXT_CAPABILITY, IMAGE_CAPABILITY}),
-        common_required_paths=("text_model",),
-        image_required_paths=("image_model",),
-    ),
-    "deepseek": ProviderSpec(
-        name="deepseek",
-        label="DeepSeek",
-        client_builder_path="dropline.llm:DeepSeekBackedClient",
-        capabilities=frozenset({TEXT_CAPABILITY}),
-        common_required_paths=("text_model",),
-    ),
-    "glm": ProviderSpec(
-        name="glm",
-        label="GLM",
-        client_builder_path="dropline.llm:GLMBackedClient",
-        capabilities=frozenset({TEXT_CAPABILITY}),
-        common_required_paths=("text_model",),
-    ),
-    "doubao": ProviderSpec(
-        name="doubao",
-        label="Doubao",
-        client_builder_path="dropline.llm:DoubaoBackedClient",
-        capabilities=frozenset({TEXT_CAPABILITY, IMAGE_CAPABILITY}),
-        common_required_paths=("text_model",),
-        image_required_paths=("image_model",),
-    ),
+    "antigravity_cli": ProviderSpec("antigravity_cli", "Antigravity CLI", "dropline.antigravity_cli:AntigravityCLIClient", TEXT, ("text_model", "executable")),
+    "claude_cli": ProviderSpec("claude_cli", "Claude CLI", "dropline.claude_cli:ClaudeCLIClient", TEXT, ("text_model", "executable")),
+    "codex_cli": ProviderSpec("codex_cli", "Codex CLI", "dropline.codex_cli:CodexCLIClient", TEXT_IMAGE, ("text_model", "executable")),
+    "openai": ProviderSpec("openai", "OpenAI", "dropline.llm:OpenAIBackedClient", TEXT_IMAGE, ("text_model",), ("image_model",)),
+    "gemini": ProviderSpec("gemini", "Gemini", "dropline.llm:GeminiBackedClient", TEXT_IMAGE, ("text_model",), ("image_model",)),
+    "anthropic": ProviderSpec("anthropic", "Anthropic", "dropline.llm:AnthropicBackedClient", TEXT, ("text_model",)),
+    "grok": ProviderSpec("grok", "Grok", "dropline.llm:GrokBackedClient", TEXT_IMAGE, ("text_model",), ("image_model",)),
+    "qwen": ProviderSpec("qwen", "Qwen", "dropline.llm:QwenBackedClient", TEXT_IMAGE, ("text_model",), ("image_model",)),
+    "deepseek": ProviderSpec("deepseek", "DeepSeek", "dropline.llm:DeepSeekBackedClient", TEXT, ("text_model",)),
+    "glm": ProviderSpec("glm", "GLM", "dropline.llm:GLMBackedClient", TEXT, ("text_model",)),
+    "doubao": ProviderSpec("doubao", "Doubao", "dropline.llm:DoubaoBackedClient", TEXT_IMAGE, ("text_model",), ("image_model",)),
 }
 
 

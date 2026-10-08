@@ -344,8 +344,7 @@ class PipelineTests(unittest.TestCase):
             self.assertNotIn("memory_promotion_rules", ai_client.stage1_payloads[0]["docs"])
             for task in (STAGE1_TASK, build_stage2_task(pipeline.settings)):
                 instructions = task.instructions_for(pipeline.settings)
-                self.assertIn(memory_policy_text("English"), instructions)
-                self.assertNotIn(memory_policy_text("简体中文"), instructions)
+                self.assertIn(memory_policy_text(), instructions)
 
     def test_stage2_payload_includes_recent_scene_cards_for_image_diversity(self) -> None:
         with tempfile.TemporaryDirectory() as tmp_dir:

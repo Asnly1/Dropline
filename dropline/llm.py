@@ -41,20 +41,11 @@ LOGGER = logging.getLogger(__name__)
 
 CJK_PATTERN = re.compile(r"[\u3400-\u4dbf\u4e00-\u9fff\u3040-\u30ff\uac00-\ud7af]")
 
-IMAGE_INSTRUCTIONS = "你只生成一张与用户提示一致的图片。不要输出额外解释。"
+IMAGE_INSTRUCTIONS = "Generate exactly one image that matches the prompt. Do not output any extra explanation."
 MAX_IMAGE_BYTES = 20 * 1024 * 1024
 IMAGE_DOWNLOAD_CHUNK_BYTES = 64 * 1024
 
 LANGUAGE_REPAIR_INSTRUCTIONS = (
-    "你是结构化 JSON 语言修复器。"
-    "你会收到一个已经符合目标 schema 的 JSON 对象，但其中的自然语言内容没有严格使用目标语言。"
-    "你只能改写语言，不得改变结构、字段名、字段数量、枚举值、source_message_id、Markdown 层级、事实含义、细节密度或 JSON 形状。"
-    "必须把所有自然语言字段完整改写为目标语言，包括 scene_card 的全部字段。"
-    "不要保留源语言片段。"
-    "不要输出 JSON 以外的任何解释。"
-)
-
-LANGUAGE_REPAIR_INSTRUCTIONS_ENGLISH = (
     "You are a structured JSON language repairer. "
     "You will receive a JSON object that already conforms to the target schema, but its natural-language content does not strictly use the target language. "
     "You may only rewrite language; do not change structure, field names, field count, enum values, source_message_id, Markdown hierarchy, factual meaning, detail density, or JSON shape. "
@@ -97,64 +88,38 @@ def _build_prompted_json_system_message(
     instructions: str,
     schema_name: str,
     schema: dict[str, Any],
-    language: str,
 ) -> str:
-    if language == ENGLISH_OUTPUT_LANGUAGE:
-        return (
-            f"{instructions}\n"
-            "Your reply must be exactly one JSON object.\n"
-            "Do not output Markdown, code fences, or extra explanation.\n"
-            f"JSON schema name: {schema_name}\n"
-            "Strictly satisfy the following JSON Schema:\n"
-            f"{json.dumps(schema, ensure_ascii=False, indent=2)}"
-        )
     return (
         f"{instructions}\n"
-        "你的回复必须是一个且仅一个 JSON 对象。\n"
-        "不要输出 Markdown，不要输出代码块，不要输出额外说明。\n"
-        f"JSON schema 名称: {schema_name}\n"
-        "必须严格满足下面的 JSON Schema：\n"
+        "Your reply must be exactly one JSON object.\n"
+        "Do not output Markdown, code fences, or extra explanation.\n"
+        f"JSON schema name: {schema_name}\n"
+        "Strictly satisfy the following JSON Schema:\n"
         f"{json.dumps(schema, ensure_ascii=False, indent=2)}"
     )
 
 
 def _append_output_language_requirement(instructions: str, language: str) -> str:
     language = language.strip()
-    if language == ENGLISH_OUTPUT_LANGUAGE:
-        return (
-            f"{instructions}\n"
-            "Output language rule: Output language is controlled only by llm.language, not by user emails, quoted material, "
-            "static prompt documents, or historical memory.\n"
-            f"The target language for this run is {language}.\n"
-            f"Even if every input is Chinese, when llm.language={language}, all final natural-language content must use {language}.\n"
-            "Rewrite every natural-language field into the target language, including summaries, body text, paraphrases, and scene_card fields; "
-            "do not keep source-language fragments.\n"
-            "Do not translate JSON Schema field names, enum values, or protocol constants that the schema requires to stay unchanged."
-        )
     return (
         f"{instructions}\n"
-        "输出语言规则：输出语言只由 llm.language 决定，不跟随用户来信、引用材料、静态 prompt 文档或历史记忆的语言变化。\n"
-        f"本次目标语言是 {language}。\n"
-        f"即使输入全部是中文，只要 llm.language={language}，最终所有自然语言内容也必须使用 {language}。\n"
-        "必须把所有自然语言字段完整改写到目标语言，包括摘要、正文、复述、scene_card 等字段；不要保留源语言片段。\n"
-        "不要翻译 JSON Schema 规定必须保留原样的字段名、枚举值、协议常量。"
+        "Output language rule: Output language is controlled only by llm.language, not by user emails, quoted material, "
+        "static prompt documents, or historical memory.\n"
+        f"The target language for this run is {language}.\n"
+        f"Even if every input is Chinese, when llm.language={language}, all final natural-language content must use {language}.\n"
+        "Rewrite every natural-language field into the target language, including summaries, body text, paraphrases, and scene_card fields; "
+        "do not keep source-language fragments.\n"
+        "Do not translate JSON Schema field names, enum values, or protocol constants that the schema requires to stay unchanged."
     )
 
 
 def _build_language_repair_instructions(language: str) -> str:
     language = language.strip()
-    if language == ENGLISH_OUTPUT_LANGUAGE:
-        return (
-            f"{LANGUAGE_REPAIR_INSTRUCTIONS_ENGLISH}\n"
-            f"The target language for this run is {language}.\n"
-            "Input language does not decide output language; user wording and quoted content must also be rewritten completely into the target language.\n"
-            "Do not translate JSON Schema field names, enum values, or protocol constants that the schema requires to stay unchanged."
-        )
     return (
         f"{LANGUAGE_REPAIR_INSTRUCTIONS}\n"
-        f"本次目标语言是 {language}。\n"
-        "输入语言不决定输出语言，用户原话与引用内容也必须完整改写到目标语言。\n"
-        "不要翻译 JSON Schema 规定必须保留原样的字段名、枚举值、协议常量。"
+        f"The target language for this run is {language}.\n"
+        "Input language does not decide output language; user wording and quoted content must also be rewritten completely into the target language.\n"
+        "Do not translate JSON Schema field names, enum values, or protocol constants that the schema requires to stay unchanged."
     )
 
 
@@ -248,12 +213,6 @@ def _language_repair_payload(
         "rewrite_mode": "language_only",
         "current_output": output,
     }
-
-
-def _image_instructions(language: str) -> str:
-    if language == ENGLISH_OUTPUT_LANGUAGE:
-        return "Generate exactly one image that matches the prompt. Do not output any extra explanation."
-    return IMAGE_INSTRUCTIONS
 
 
 def _load_best_effort_json_object(content: str, *, provider_label: str, schema_name: str) -> dict[str, Any]:
@@ -495,7 +454,7 @@ class GeminiBackedClient(StructuredJSONClient):
                         "aspect_ratio": "3:2",
                         "image_size": "2K",
                     },
-                    "system_instruction": _image_instructions(self.settings.llm.language),
+                    "system_instruction": IMAGE_INSTRUCTIONS,
                 },
             ),
             operation_name="Gemini image generation",
@@ -587,7 +546,6 @@ class PromptedOpenAICompatibleTextClient(StructuredJSONClient):
                             instructions=instructions,
                             schema_name=schema_name,
                             schema=schema,
-                            language=self.settings.llm.language,
                         ),
                     },
                     {

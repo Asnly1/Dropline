@@ -275,7 +275,7 @@ SCENE_CARD = SceneCard(
     camera_distance="medium",
 )
 
-SCENE_CARD_ENGLISH = SceneCard(
+ENGLISH_SCENE_CARD = SceneCard(
     visual_style="anime illustration",
     location="the harbor steps by the water in Liyue",
     action="pausing at night to gather unfinished documents",
@@ -528,18 +528,13 @@ class LLMTests(unittest.TestCase):
         return load_settings(config_path)
 
     def _assert_language_requirement(self, instructions: str, language: str) -> None:
-        self.assertIn(language, instructions)
-        if language == "English":
-            self.assertIn("Output language is controlled only by llm.language", instructions)
-            self.assertIn("do not keep source-language fragments", instructions)
-            self.assertIn(
-                "Do not translate JSON Schema field names, enum values, or protocol constants",
-                instructions,
-            )
-            return
-        self.assertIn("输出语言只由 llm.language 决定", instructions)
-        self.assertIn("不要保留源语言片段", instructions)
-        self.assertIn("不要翻译 JSON Schema 规定必须保留原样的字段名、枚举值、协议常量。", instructions)
+        self.assertIn(f"The target language for this run is {language}.", instructions)
+        self.assertIn("Output language is controlled only by llm.language", instructions)
+        self.assertIn("do not keep source-language fragments", instructions)
+        self.assertIn(
+            "Do not translate JSON Schema field names, enum values, or protocol constants",
+            instructions,
+        )
 
     def _assert_openai_compatible_text_client(
         self,
@@ -632,7 +627,7 @@ class LLMTests(unittest.TestCase):
             self.assertEqual(kwargs["text"]["format"]["name"], "stage2_result")
             self.assertIn("scene_card", kwargs["text"]["format"]["schema"]["required"])
             self.assertIn("recent_scene_cards", kwargs["instructions"])
-            self.assertIn("不要连续依赖夜晚案前写信", kwargs["instructions"])
+            self.assertIn("do not repeatedly rely on night-at-desk letter writing", kwargs["instructions"])
 
     def test_openai_stage2_uses_english_instructions_when_target_language_is_english(self) -> None:
         with tempfile.TemporaryDirectory() as tmp_dir:
@@ -720,7 +715,7 @@ class LLMTests(unittest.TestCase):
             self.assertEqual(result.subject, "今晚先到这里")
             self.assertEqual(fake_client.responses.create.call_count, 2)
             self.assertIn(
-                "结构化 JSON 语言修复器",
+                "structured JSON language repairer",
                 fake_client.responses.create.call_args_list[1].kwargs["instructions"],
             )
 
@@ -861,7 +856,7 @@ class LLMTests(unittest.TestCase):
 
             with patch("openai.OpenAI", return_value=fake_client):
                 client = OpenAIBackedClient(settings)
-                client.generate_image(SCENE_CARD_ENGLISH)
+                client.generate_image(ENGLISH_SCENE_CARD)
 
             prompt = fake_client.images.generate.call_args.kwargs["prompt"]
             self.assertIn("Visual style: anime illustration.", prompt)
@@ -947,7 +942,7 @@ class LLMTests(unittest.TestCase):
 
             with patch("dropline.llm._import_google_genai", return_value=fake_genai):
                 client = GeminiBackedClient(settings)
-                client.generate_image(SCENE_CARD_ENGLISH)
+                client.generate_image(ENGLISH_SCENE_CARD)
 
             kwargs = fake_client.models.generate_content.call_args.kwargs
             self.assertEqual(
@@ -1232,7 +1227,7 @@ class LLMTests(unittest.TestCase):
             self.assertIn("画面风格：二次元插画", kwargs["prompt"])
 
     def test_render_scene_card_prompt_uses_english_template(self) -> None:
-        prompt = render_scene_card_prompt("Keqing", SCENE_CARD_ENGLISH, language="English")
+        prompt = render_scene_card_prompt("Keqing", ENGLISH_SCENE_CARD, language="English")
         self.assertIn("Character: Keqing.", prompt)
         self.assertIn("Visual style: anime illustration.", prompt)
         self.assertIn("Camera distance: medium shot.", prompt)
@@ -1240,7 +1235,7 @@ class LLMTests(unittest.TestCase):
 
     def test_render_scene_card_prompt_includes_recent_similarity_guardrail(self) -> None:
         chinese_prompt = render_scene_card_prompt("刻晴", SCENE_CARD)
-        english_prompt = render_scene_card_prompt("Keqing", SCENE_CARD_ENGLISH, language="English")
+        english_prompt = render_scene_card_prompt("Keqing", ENGLISH_SCENE_CARD, language="English")
 
         self.assertIn("避免与最近生成的图像", chinese_prompt)
         self.assertIn("Avoid making this image highly similar", english_prompt)

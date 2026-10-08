@@ -37,7 +37,7 @@ pipeline_mode: profile_first
 
 ### 全局规则
 
-- `dropline/memory_policy.py`：晋升常量和双语生产提示的唯一落点
+- `dropline/memory_policy.py`：晋升常量和生产提示（仅英文版）的唯一落点
 - `docs/memory_promotion_rules.md`：供人阅读的规则说明，不再作为静态提示输入
 
 ### Session memory
@@ -69,7 +69,7 @@ scheduler / run_once
 
 ## 4. Stage 1 输入
 
-- 根据 `llm.language` 从 `memory_policy.py` 生成的规则
+- 由 `memory_policy.py` 生成的规则文本（英文），输出语言由 `llm.language` 指定
 - 当前 `relationship.md`
 - 当前 session memory
 - 最近几天的 `episodes/user`

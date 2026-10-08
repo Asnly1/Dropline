@@ -9,6 +9,7 @@ from unittest.mock import Mock, patch
 from dropline.config import CLI_DEFAULTS
 from dropline.provider_registry import (
     IMAGE_CAPABILITY,
+    PROVIDER_SPECS,
     TEXT_CAPABILITY,
     build_provider_client,
     ensure_provider_support,
@@ -101,6 +102,12 @@ class ProviderRegistryTests(unittest.TestCase):
         self.assertFalse(anthropic.supports(IMAGE_CAPABILITY))
         self.assertTrue(qwen.supports(IMAGE_CAPABILITY))
         self.assertTrue(doubao.supports(IMAGE_CAPABILITY))
+
+    def test_supports_image_input_marks_only_vision_text_providers(self) -> None:
+        self.assertEqual(
+            {name for name, spec in PROVIDER_SPECS.items() if spec.supports_image_input},
+            {"openai", "gemini", "anthropic", "grok", "codex_cli"},
+        )
 
     def test_get_provider_api_key_reads_provider_specific_settings(self) -> None:
         with tempfile.TemporaryDirectory() as tmp_dir:

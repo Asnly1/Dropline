@@ -7,11 +7,13 @@ import re
 import struct
 import subprocess
 import zlib
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
 from .cli_client import UNTRUSTED_INPUT_PREAMBLE, CLIClient
 from .config import Settings
+from .images import PreparedImage
 from .llm import MAX_IMAGE_BYTES, _scene_card_prompt
 from .models import GeneratedImage, SceneCard
 
@@ -57,14 +59,19 @@ class CodexCLIClient(CLIClient):
 
     def _run(
         self, *, instructions: str, payload: dict[str, Any], model: str,
-        schema: dict[str, Any] | None = None, image: bool = False,
+        schema: dict[str, Any] | None = None, image: bool = False, images: Sequence[PreparedImage] = (),
     ) -> tuple[dict[str, Any] | None, str]:
         with self._workspace() as root:
             instruction_path = root / "instructions.txt"
             instruction_path.write_text(UNTRUSTED_INPUT_PREAMBLE + instructions, encoding="utf-8")
             output_path = root / "result.json"
+            image_paths = [root / f"inbound-{item.index}.jpg" for item in images]
+            for path, item in zip(image_paths, images):
+                path.write_bytes(item.data)
+            # --image takes every following non-flag value, so it must precede the first flag.
+            image_args = ["--image", *map(str, image_paths)] if image_paths else []
             args = [
-                "exec", "--ignore-user-config", "--ephemeral", "--skip-git-repo-check",
+                "exec", *image_args, "--ignore-user-config", "--ephemeral", "--skip-git-repo-check",
                 "--sandbox", "read-only", "--json", "--color", "never", "-C", str(root), "-m", model,
                 "--output-last-message", str(output_path),
             ]
@@ -99,9 +106,9 @@ class CodexCLIClient(CLIClient):
 
     def _complete_json(
         self, *, model: str, instructions: str, payload: dict[str, Any],
-        schema_name: str, schema: dict[str, Any],
+        schema_name: str, schema: dict[str, Any], images: Sequence[PreparedImage] = (),
     ) -> dict[str, Any]:
-        output, _ = self._run(instructions=instructions, payload=payload, model=model, schema=schema)
+        output, _ = self._run(instructions=instructions, payload=payload, model=model, schema=schema, images=images)
         assert output is not None
         return output
 

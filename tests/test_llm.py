@@ -13,6 +13,7 @@ import yaml
 
 from dropline import llm
 from dropline.config import load_settings
+from dropline.images import PreparedImage
 from dropline.llm import (
     AnthropicBackedClient,
     DeepSeekBackedClient,
@@ -36,6 +37,9 @@ from dropline.models import CandidateMemory, ModelValidationError, RelationshipP
 
 from tests.helpers import create_test_repo
 
+
+INBOUND_IMAGE = PreparedImage("<inbound@example.com>", 1, "cat.jpg", "image/jpeg", b"jpeg-bytes")
+INBOUND_IMAGE_BASE64 = base64.b64encode(b"jpeg-bytes").decode("ascii")
 
 def _schema_nodes(schema: dict):
     yield schema
@@ -1045,6 +1049,61 @@ class LLMTests(unittest.TestCase):
             self.assertEqual(kwargs["output_config"]["format"]["type"], "json_schema")
             self.assertEqual(kwargs["output_config"]["format"]["schema"]["type"], "object")
             self._assert_language_requirement(kwargs["system"], settings.llm.language)
+
+    def test_openai_stage1_sends_inbound_images_as_input_image_parts(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            root = Path(tmp_dir).resolve()
+            create_test_repo(root)
+            settings = self._load_settings(root)
+            fake_client = MagicMock()
+            fake_client.responses.create.return_value = SimpleNamespace(output_text=_stage1_payload_json(), output=[])
+
+            with patch("openai.OpenAI", return_value=fake_client):
+                OpenAIBackedClient(settings).generate_stage1({"inbound_messages": []}, [INBOUND_IMAGE])
+
+            content = fake_client.responses.create.call_args.kwargs["input"][0]["content"]
+            self.assertEqual(content[0]["type"], "input_text")
+            self.assertEqual(
+                content[1],
+                {"type": "input_image", "image_url": f"data:image/jpeg;base64,{INBOUND_IMAGE_BASE64}", "detail": "auto"},
+            )
+
+    def test_gemini_stage1_sends_inbound_images_as_inline_parts(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            root = Path(tmp_dir).resolve()
+            create_test_repo(root)
+            settings = self._load_settings(root, stage1_provider="gemini", stage1_model="gemini-3.1-pro-preview")
+            fake_client = MagicMock()
+            fake_client.models.generate_content.return_value = SimpleNamespace(text=_stage1_payload_json())
+            fake_genai = SimpleNamespace(Client=MagicMock(return_value=fake_client))
+
+            with patch("dropline.llm._import_google_genai", return_value=fake_genai):
+                GeminiBackedClient(settings).generate_stage1({"inbound_messages": []}, [INBOUND_IMAGE])
+
+            contents = fake_client.models.generate_content.call_args.kwargs["contents"]
+            self.assertIsInstance(contents[0], str)
+            self.assertEqual(contents[1].inline_data.data, b"jpeg-bytes")
+            self.assertEqual(contents[1].inline_data.mime_type, "image/jpeg")
+
+    def test_anthropic_stage1_sends_inbound_images_as_base64_blocks(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            root = Path(tmp_dir).resolve()
+            create_test_repo(root)
+            settings = self._load_settings(root, stage1_provider="anthropic", stage1_model="claude-opus-4-7")
+            fake_client = MagicMock()
+            fake_client.messages.create.return_value = SimpleNamespace(
+                content=[SimpleNamespace(type="text", text=_stage1_payload_json())]
+            )
+
+            with patch("dropline.llm._import_anthropic", return_value=MagicMock(return_value=fake_client)):
+                AnthropicBackedClient(settings).generate_stage1({"inbound_messages": []}, [INBOUND_IMAGE])
+
+            content = fake_client.messages.create.call_args.kwargs["messages"][0]["content"]
+            self.assertEqual(
+                content[0],
+                {"type": "image", "source": {"type": "base64", "media_type": "image/jpeg", "data": INBOUND_IMAGE_BASE64}},
+            )
+            self.assertEqual(content[1]["type"], "text")
 
     def test_grok_image_uses_xai_images_api(self) -> None:
         with tempfile.TemporaryDirectory() as tmp_dir:

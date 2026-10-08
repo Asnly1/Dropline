@@ -13,6 +13,7 @@ from unittest.mock import patch
 
 from dropline.codex_cli import CodexCLIClient, VERIFIED_CODEX_VERSION, _completed_thread, _read_generated_png
 from dropline.config import CLI_DEFAULTS
+from dropline.images import PreparedImage
 from dropline.llm import build_ai_client
 from dropline.models import CandidateMemory, SceneCard
 from tests import test_pipeline as pipeline_fixtures
@@ -122,6 +123,25 @@ class CodexCLITests(unittest.TestCase):
                 self.assertEqual(output, {"ok": True})
         self.assertEqual([args[1] for args, _ in captured], ["login", "--version", "exec", "exec"])
         self.assertTrue(all(not Path(kwargs["cwd"]).exists() for _, kwargs in captured))
+
+    def test_images_follow_exec_before_first_flag(self) -> None:
+        images = [PreparedImage("<m@example.com>", 1, "a.jpg", "image/jpeg", b"jpeg-1"),
+                  PreparedImage("<m@example.com>", 2, "b.jpg", "image/jpeg", b"jpeg-2")]
+        delegate = self.runner(['{"ok": true}'])
+        seen = []
+
+        def run(args, **kwargs):
+            if args[1] == "exec":
+                seen.append(args[2:6])
+                self.assertEqual([Path(path).read_bytes() for path in args[3:5]], [b"jpeg-1", b"jpeg-2"])
+                self.assertTrue(all(Path(path).parent == kwargs["cwd"] for path in args[3:5]))
+            return delegate(args, **kwargs)
+
+        with patch("subprocess.run", side_effect=run):
+            self.client._complete_json(model="test-model", instructions="任务", payload={}, schema_name="test",
+                                       schema={"type": "object"}, images=images)
+        self.assertEqual(seen[0][0], "--image")
+        self.assertEqual(seen[0][3], "--ignore-user-config")
 
     def test_process_and_auth_failures(self) -> None:
         cases = [

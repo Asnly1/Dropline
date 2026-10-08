@@ -4,10 +4,12 @@ import base64
 import json
 import logging
 import re
+from collections.abc import Sequence
 from typing import Any
 from urllib.request import Request, urlopen
 
 from .config import Settings, current_character_name
+from .images import PreparedImage
 from .llm_contracts import (
     CHARACTER_PROFILE_TASK,
     CHINESE_OUTPUT_LANGUAGE,
@@ -192,6 +194,10 @@ def _language_repair_payload(
     }
 
 
+def _base64(image: PreparedImage) -> str:
+    return base64.b64encode(image.data).decode("ascii")
+
+
 def _load_best_effort_json_object(content: str, *, provider_label: str, schema_name: str) -> dict[str, Any]:
     raw = content.strip()
     text = re.sub(r"^```[^\n]*\n(.*)\n```$", r"\1", raw, flags=re.S)
@@ -221,11 +227,11 @@ class StructuredJSONClient(TextOnlyBackedClient):
     def __init__(self, settings: Settings) -> None:
         self.settings = settings
 
-    def generate_stage1(self, payload: dict[str, Any]) -> Stage1Result:
-        return self._run_structured_task(STAGE1_TASK, payload)
+    def generate_stage1(self, payload: dict[str, Any], images: Sequence[PreparedImage] = ()) -> Stage1Result:
+        return self._run_structured_task(STAGE1_TASK, payload, images)
 
-    def generate_stage2(self, payload: dict[str, Any]) -> Stage2Result:
-        return self._run_structured_task(build_stage2_task(self.settings), payload)
+    def generate_stage2(self, payload: dict[str, Any], images: Sequence[PreparedImage] = ()) -> Stage2Result:
+        return self._run_structured_task(build_stage2_task(self.settings), payload, images)
 
     def generate_character_profile(self, *, work_title: str | None, character_name: str) -> CharacterProfileDraft:
         return self._run_structured_task(CHARACTER_PROFILE_TASK, {"work_title": work_title, "character_name": character_name})
@@ -241,7 +247,9 @@ class StructuredJSONClient(TextOnlyBackedClient):
             },
         )
 
-    def _run_structured_task(self, task: StructuredTaskSpec, payload: dict[str, Any]) -> Any:
+    def _run_structured_task(
+        self, task: StructuredTaskSpec, payload: dict[str, Any], images: Sequence[PreparedImage] = (),
+    ) -> Any:
         instructions = _append_output_language_requirement(task.instructions_for(self.settings), self.settings.llm.language)
         raw = self._complete_json(
             model=task.model_for(self.settings),
@@ -249,6 +257,7 @@ class StructuredJSONClient(TextOnlyBackedClient):
             payload=payload,
             schema_name=task.schema_name,
             schema=task.schema,
+            images=images,
         )
         task.parse_result(raw)
         raw = self._repair_language_mismatch(
@@ -293,7 +302,10 @@ class StructuredJSONClient(TextOnlyBackedClient):
             )
         return repaired
 
-    def _complete_json(self, *, model: str, instructions: str, payload: dict[str, Any], schema_name: str, schema: dict[str, Any]) -> dict[str, Any]:
+    def _complete_json(
+        self, *, model: str, instructions: str, payload: dict[str, Any], schema_name: str, schema: dict[str, Any],
+        images: Sequence[PreparedImage] = (),
+    ) -> dict[str, Any]:
         raise NotImplementedError
 
 
@@ -387,12 +399,22 @@ class OpenAIBackedClient(StructuredJSONClient):
             raise RuntimeError("OpenAI image generation returned no base64 payload.")
         return GeneratedImage(prompt_text=prompt_text, image_bytes=base64.b64decode(image_payload))
 
-    def _complete_json(self, *, model: str, instructions: str, payload: dict[str, Any], schema_name: str, schema: dict[str, Any]) -> dict[str, Any]:
+    def _complete_json(
+        self, *, model: str, instructions: str, payload: dict[str, Any], schema_name: str, schema: dict[str, Any],
+        images: Sequence[PreparedImage] = (),
+    ) -> dict[str, Any]:
+        request_input: Any = json.dumps(payload, ensure_ascii=False, indent=2)
+        if images:
+            request_input = [{"role": "user", "content": [
+                {"type": "input_text", "text": request_input},
+                *({"type": "input_image", "image_url": f"data:{image.content_type};base64,{_base64(image)}", "detail": "auto"}
+                  for image in images),
+            ]}]
         response = retry_call(
             lambda: self.client.responses.create(
                 model=model,
                 instructions=instructions,
-                input=json.dumps(payload, ensure_ascii=False, indent=2),
+                input=request_input,
                 text={
                     "format": {
                         "type": "json_schema",
@@ -440,11 +462,19 @@ class GeminiBackedClient(StructuredJSONClient):
             raise RuntimeError("Gemini image generation returned no image bytes.")
         return GeneratedImage(prompt_text=prompt_text, image_bytes=image_bytes)
 
-    def _complete_json(self, *, model: str, instructions: str, payload: dict[str, Any], schema_name: str, schema: dict[str, Any]) -> dict[str, Any]:
+    def _complete_json(
+        self, *, model: str, instructions: str, payload: dict[str, Any], schema_name: str, schema: dict[str, Any],
+        images: Sequence[PreparedImage] = (),
+    ) -> dict[str, Any]:
+        contents: Any = json.dumps(payload, ensure_ascii=False, indent=2)
+        if images:
+            from google.genai import types
+
+            contents = [contents, *(types.Part.from_bytes(data=image.data, mime_type=image.content_type) for image in images)]
         response = retry_call(
             lambda: self.client.models.generate_content(
                 model=model,
-                contents=json.dumps(payload, ensure_ascii=False, indent=2),
+                contents=contents,
                 config={
                     "system_instruction": instructions,
                     "response_mime_type": "application/json",
@@ -468,7 +498,17 @@ class AnthropicBackedClient(StructuredJSONClient):
         anthropic_cls = _import_anthropic()
         self.client = anthropic_cls(api_key=get_provider_api_key(settings, "anthropic") or None)
 
-    def _complete_json(self, *, model: str, instructions: str, payload: dict[str, Any], schema_name: str, schema: dict[str, Any]) -> dict[str, Any]:
+    def _complete_json(
+        self, *, model: str, instructions: str, payload: dict[str, Any], schema_name: str, schema: dict[str, Any],
+        images: Sequence[PreparedImage] = (),
+    ) -> dict[str, Any]:
+        content: Any = json.dumps(payload, ensure_ascii=False, indent=2)
+        if images:
+            content = [
+                *({"type": "image", "source": {"type": "base64", "media_type": image.content_type, "data": _base64(image)}}
+                  for image in images),
+                {"type": "text", "text": content},
+            ]
         response = retry_call(
             lambda: self.client.messages.create(
                 model=model,
@@ -477,7 +517,7 @@ class AnthropicBackedClient(StructuredJSONClient):
                 messages=[
                     {
                         "role": "user",
-                        "content": json.dumps(payload, ensure_ascii=False, indent=2),
+                        "content": content,
                     }
                 ],
                 output_config={
@@ -510,7 +550,10 @@ class PromptedOpenAICompatibleTextClient(StructuredJSONClient):
     def _structured_json_kwargs(self) -> dict[str, Any]:
         return {}
 
-    def _complete_json(self, *, model: str, instructions: str, payload: dict[str, Any], schema_name: str, schema: dict[str, Any]) -> dict[str, Any]:
+    def _complete_json(
+        self, *, model: str, instructions: str, payload: dict[str, Any], schema_name: str, schema: dict[str, Any],
+        images: Sequence[PreparedImage] = (),
+    ) -> dict[str, Any]:
         response = retry_call(
             lambda: self.client.chat.completions.create(
                 model=model,

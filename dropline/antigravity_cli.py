@@ -3,12 +3,14 @@ from __future__ import annotations
 import json
 import logging
 import re
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
 import yaml
 
 from .cli_client import UNTRUSTED_INPUT_PREAMBLE, CLIClient
+from .images import PreparedImage
 
 
 LOGGER = logging.getLogger(__name__)
@@ -37,7 +39,7 @@ class AntigravityCLIClient(CLIClient):
 
     def _complete_json(
         self, *, model: str, instructions: str, payload: dict[str, Any],
-        schema_name: str, schema: dict[str, Any],
+        schema_name: str, schema: dict[str, Any], images: Sequence[PreparedImage] = (),
     ) -> dict[str, Any]:
         with self._workspace() as root:
             agent_dir = root / ".agents" / "agents" / "dropline-text"

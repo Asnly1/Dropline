@@ -17,6 +17,7 @@ class ProviderSpec:
     capabilities: frozenset[str]
     common_required_paths: tuple[str, ...] = ()
     image_required_paths: tuple[str, ...] = ()
+    supports_image_input: bool = False  # Text stages can read inbound photos; unrelated to IMAGE_CAPABILITY.
 
     def supports(self, capability: str) -> bool:
         return capability in self.capabilities
@@ -33,11 +34,11 @@ TEXT_IMAGE = frozenset({TEXT_CAPABILITY, IMAGE_CAPABILITY})
 PROVIDER_SPECS: dict[str, ProviderSpec] = {
     "antigravity_cli": ProviderSpec("antigravity_cli", "Antigravity CLI", "dropline.antigravity_cli:AntigravityCLIClient", TEXT, ("text_model", "executable")),
     "claude_cli": ProviderSpec("claude_cli", "Claude CLI", "dropline.claude_cli:ClaudeCLIClient", TEXT, ("text_model", "executable")),
-    "codex_cli": ProviderSpec("codex_cli", "Codex CLI", "dropline.codex_cli:CodexCLIClient", TEXT_IMAGE, ("text_model", "executable")),
-    "openai": ProviderSpec("openai", "OpenAI", "dropline.llm:OpenAIBackedClient", TEXT_IMAGE, ("text_model",), ("image_model",)),
-    "gemini": ProviderSpec("gemini", "Gemini", "dropline.llm:GeminiBackedClient", TEXT_IMAGE, ("text_model",), ("image_model",)),
-    "anthropic": ProviderSpec("anthropic", "Anthropic", "dropline.llm:AnthropicBackedClient", TEXT, ("text_model",)),
-    "grok": ProviderSpec("grok", "Grok", "dropline.llm:GrokBackedClient", TEXT_IMAGE, ("text_model",), ("image_model",)),
+    "codex_cli": ProviderSpec("codex_cli", "Codex CLI", "dropline.codex_cli:CodexCLIClient", TEXT_IMAGE, ("text_model", "executable"), supports_image_input=True),
+    "openai": ProviderSpec("openai", "OpenAI", "dropline.llm:OpenAIBackedClient", TEXT_IMAGE, ("text_model",), ("image_model",), supports_image_input=True),
+    "gemini": ProviderSpec("gemini", "Gemini", "dropline.llm:GeminiBackedClient", TEXT_IMAGE, ("text_model",), ("image_model",), supports_image_input=True),
+    "anthropic": ProviderSpec("anthropic", "Anthropic", "dropline.llm:AnthropicBackedClient", TEXT, ("text_model",), supports_image_input=True),
+    "grok": ProviderSpec("grok", "Grok", "dropline.llm:GrokBackedClient", TEXT_IMAGE, ("text_model",), ("image_model",), supports_image_input=True),
     "qwen": ProviderSpec("qwen", "Qwen", "dropline.llm:QwenBackedClient", TEXT_IMAGE, ("text_model",), ("image_model",)),
     "deepseek": ProviderSpec("deepseek", "DeepSeek", "dropline.llm:DeepSeekBackedClient", TEXT, ("text_model",)),
     "glm": ProviderSpec("glm", "GLM", "dropline.llm:GLMBackedClient", TEXT, ("text_model",)),

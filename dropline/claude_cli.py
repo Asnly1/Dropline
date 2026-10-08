@@ -1,10 +1,12 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
 from .cli_client import UNTRUSTED_INPUT_PREAMBLE, CLIClient
+from .images import PreparedImage
 
 
 class ClaudeCLIClient(CLIClient):
@@ -36,7 +38,7 @@ class ClaudeCLIClient(CLIClient):
 
     def _complete_json(
         self, *, model: str, instructions: str, payload: dict[str, Any],
-        schema_name: str, schema: dict[str, Any],
+        schema_name: str, schema: dict[str, Any], images: Sequence[PreparedImage] = (),
     ) -> dict[str, Any]:
         with self._workspace() as root:
             instruction_path = root / "instructions.txt"

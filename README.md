@@ -559,6 +559,7 @@ python3 -m dropline
 | `list`                                      | List all characters and relationships                                                               |
 | `show-active`                               | Print the current active profile                                                                    |
 | `show-inbox` / `show-outbox`                | Show current session's inbox / outbox                                                               |
+| `export`                                    | Export a session's letters as a printable HTML page under `export_output/`; `--behind-the-scenes` adds stage details |
 | `generate-character`                        | LLM-generate character prompts (persona / world_state / …)                                          |
 | `generate-relationship`                     | LLM-generate the relationship prompt                                                                |
 | `select`                                    | Activate a character + relationship and create its session                                          |

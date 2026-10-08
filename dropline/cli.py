@@ -211,6 +211,37 @@ def _handle_show_outbox(args: argparse.Namespace) -> int:
     )
 
 
+def _handle_export(args: argparse.Namespace) -> int:
+    from . import export_letters
+
+    return export_letters.export_letters(
+        args.config,
+        character_slug_value=args.character,
+        relationship_slug_value=args.relationship,
+        out_dir=args.out,
+        since=args.since,
+        until=args.until,
+        behind_the_scenes=args.behind_the_scenes,
+        output=args._output,
+    )
+
+
+def _validate_export_args(args: argparse.Namespace) -> None:
+    from datetime import date
+
+    for name in ("since", "until"):
+        value = getattr(args, name)
+        if _is_blank(value):
+            setattr(args, name, None)
+            continue
+        try:
+            setattr(args, name, date.fromisoformat(str(value)))
+        except ValueError as exc:
+            raise CLIArgumentError(f"--{name} must be a date in YYYY-MM-DD format") from exc
+    if args.since and args.until and args.since > args.until:
+        raise CLIArgumentError("--since must not be later than --until")
+
+
 def _handle_delete_session(args: argparse.Namespace) -> int:
     return profiles.delete_session(
         args.config,
@@ -416,6 +447,41 @@ COMMAND_SPECS = (
             OptionSpec(("--limit",), "limit", "Maximum number of outbound messages to show", default=5, metavar="N"),
         ),
         validator=_validate_positive_limit_args,
+    ),
+    CommandSpec(
+        name="export",
+        help="Export the active or specified session's letters as a printable HTML page.",
+        handler=_handle_export,
+        options=(
+            CONFIG_OPTION,
+            OptionSpec(
+                ("--character",),
+                "character",
+                "Character name",
+                default=None,
+                metavar="NAME",
+                resolver=_resolve_character_input,
+            ),
+            OptionSpec(
+                ("--relationship",),
+                "relationship",
+                "Relationship name",
+                default=None,
+                metavar="NAME",
+                resolver=_resolve_relationship_input,
+            ),
+            OptionSpec(("--out",), "out", "Output directory; defaults to export_output/<session>/", metavar="DIR"),
+            OptionSpec(("--since",), "since", "First date to include (project timezone)", metavar="YYYY-MM-DD"),
+            OptionSpec(("--until",), "until", "Last date to include (project timezone)", metavar="YYYY-MM-DD"),
+            OptionSpec(
+                ("--behind-the-scenes",),
+                "behind_the_scenes",
+                "Append stage1 memory candidates and the stage2 scene card to each reply",
+                default=False,
+                action="store_true",
+            ),
+        ),
+        validator=_validate_export_args,
     ),
     CommandSpec(
         name="generate-character",

@@ -558,6 +558,7 @@ python3 -m dropline
 | `list`                                      | 列出所有角色与关系                                                         |
 | `show-active`                               | 显示当前 active profile                                                    |
 | `show-inbox` / `show-outbox`                | 查看当前 session 的收/发件箱                                               |
+| `export`                                    | 把 session 的往来信件导出为可打印的 HTML 页面(`export_output/`);`--behind-the-scenes` 附带两阶段细节 |
 | `generate-character`                        | LLM 生成角色 prompt(persona/world_state/…)                                 |
 | `generate-relationship`                     | LLM 生成关系 prompt                                                        |
 | `select`                                    | 选中角色 + 关系为 active,并创建 session                                    |

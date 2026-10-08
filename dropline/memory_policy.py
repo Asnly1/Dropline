@@ -42,3 +42,16 @@ def memory_policy_text() -> str:
         "Keep speculative or temporary content in episodes; never change character prompt files. "
         "Memory is committed only after the full generation and email delivery succeeds."
     )
+
+
+def timeline_policy_text() -> str:
+    return (
+        f"World timeline policy: code keeps at most {MAX_OPEN_TIMELINE_THREADS} open threads. "
+        f"Per letter, code applies at most {TIMELINE_ITEMS_PER_LETTER} item from each of completions, advances, "
+        "new_threads, and cast_updates, in that order, so a completion can free a slot for a new thread in the same letter. "
+        "A thread can be advanced or completed only if it is open and its last_update is at least "
+        f"{TIMELINE_ADVANCE_MIN_GAP_DAYS} days before today. "
+        "A cast_updates name must appear in cast_relations or cast_pool. "
+        f"Completed threads stay visible in recent_done_threads for {DONE_THREAD_RETENTION_DAYS} days. "
+        "Suggestions that break these rules are dropped without error; the timeline is committed only after email delivery succeeds."
+    )

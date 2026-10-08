@@ -4,7 +4,7 @@ from dataclasses import dataclass
 from typing import Any, Callable
 
 from .config import Settings
-from .memory_policy import memory_policy_text
+from .memory_policy import memory_policy_text, timeline_policy_text
 from .models import (
     CharacterProfileDraft,
     RelationshipProfileDraft,
@@ -29,6 +29,18 @@ STAGE1_INSTRUCTIONS = (
     "You must output JSON."
 )
 
+_STAGE2_WORLD_GUIDANCE = (
+    "world_timeline is code-maintained continuity for your own affairs: open_threads are your unfinished matters with "
+    "their current stage and history, recent_done_threads are recently finished matters, and cast records "
+    "where supporting characters currently are; keep the letter consistent with it. "
+    "timeline_update_suggestion is required; use empty arrays when nothing changes. "
+    "advances and completions may only cite ids that exist in open_threads; propose a new thread only when no open "
+    "thread fits the matter you write about; propose a completion when a thread is close to wrapping up. "
+    "Use generated_at and any notes on time, seasons, and festivals in world_state to place the letter in the world's "
+    "calendar; bring an ongoing or upcoming festival in naturally when it fits, without mentioning it in every letter. "
+    "If world_state has no such notes, do not invent festivals. "
+)
+
 STAGE2_INSTRUCTIONS = (
     "You are the Stage 2 writer for a fictional character email system. "
     "You must preserve character consistency, focus on one main matter, and produce a complete reply, "
@@ -41,7 +53,8 @@ STAGE2_INSTRUCTIONS = (
     "actively avoid highly similar location, time, action, key object, and camera distance. "
     "Night scenes are allowed, but do not repeatedly rely on night-at-desk letter writing, paperwork sorting, or sitting under a lamp. "
     "Prefer different moments drawn from the character's own duties, work settings, and surroundings, rather than repeating the same frame. "
-    "You must output JSON. "
+    + _STAGE2_WORLD_GUIDANCE
+    + "You must output JSON. "
     "days_since_last_user_letter and days_since_last_character_letter are the gaps in days since the user's previous letter and your previous letter (null when there is none); if a gap is noticeable, for example the user has not written for more than 7 days, you may mention it naturally at most once, without blame, without urging a reply, and without referring to any system or schedule; when the gaps are short, do not mention them."
 )
 
@@ -51,7 +64,8 @@ STAGE2_TEXT_ONLY_INSTRUCTIONS = (
     "character_episode, and active_arc_update_suggestion. "
     "In the input, user_profile, relationship_memory, and active_arc are long-term memory: user_profile holds the user's stable facts, stable preferences, and long-term goals; relationship_memory holds the names, agreements, shared jokes, and open threads between you and the user; active_arc holds ongoing storylines that you maintain via active_arc_update_suggestion (keep, update, or archive). "
     "Image generation is currently disabled; do not output scene_card and do not design extra image descriptions. "
-    "You must output JSON. "
+    + _STAGE2_WORLD_GUIDANCE
+    + "You must output JSON. "
     "days_since_last_user_letter and days_since_last_character_letter are the gaps in days since the user's previous letter and your previous letter (null when there is none); if a gap is noticeable, for example the user has not written for more than 7 days, you may mention it naturally at most once, without blame, without urging a reply, and without referring to any system or schedule; when the gaps are short, do not mention them."
 )
 
@@ -67,6 +81,10 @@ CHARACTER_PROFILE_INSTRUCTIONS = (
     "Output structured JSON; every section field should be long-term reusable prompt content. "
     "Do not reduce any section to a one-sentence summary, leave it empty, or make cast_pool only a few names. "
     "Each item in a string array should be a complete, specific, actionable prompt sentence. "
+    "world_state.time_anchor must include items explaining how the world's time, seasons, and festivals map onto the "
+    "real-world calendar (for example, which real dates a festival falls around and roughly how long it lasts), using "
+    "only festivals that exist in the source setting, or real-world holidays relevant to a real public figure; "
+    "if there is no fixed correspondence, state explicitly that there is no fixed correspondence with the real calendar. "
     "Do not output any explanation outside JSON."
 )
 
@@ -103,7 +121,9 @@ class StructuredTaskSpec:
     parse_result: Callable[[dict[str, Any]], Any]
 
     def instructions_for(self, settings: Settings) -> str:
-        if self.schema_name in {"stage1_result", "stage2_result"}:
+        if self.schema_name == "stage2_result":
+            return self.instructions + "\n" + memory_policy_text() + "\n" + timeline_policy_text()
+        if self.schema_name == "stage1_result":
             return self.instructions + "\n" + memory_policy_text()
         return self.instructions
 

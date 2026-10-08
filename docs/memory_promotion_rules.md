@@ -46,6 +46,20 @@ Stage 1 只允许五类候选：`user_profile`、`relationship_memory`、`active
 
 否定归一化保留谓词，不将“不喜欢”整个删除。该规则不承担一般语义矛盾识别，没有实现“只凭一次明确更正立即覆盖”或“更具体即自动覆盖”。
 
+## 世界时间线
+
+`memory/world_timeline.json` 记录角色自己的事务线（threads）和配角近况（cast），由代码维护。Stage 2 通过 `timeline_update_suggestion` 提出变更，代码按下表裁定，随角色侧记忆在发信确认后提交。
+
+| 规则 | 执行条件 |
+| --- | --- |
+| 处理顺序 | 每封信依次处理 completions、advances、new_threads、cast_updates，每类只取第 1 条 |
+| 推进与完成 | 目标线为 open，且距 last_update 至少 2 天；推进写入 history |
+| 新开 | 处理完成项后 open 线少于 3 条；id 为 `{开始日期}-{标题 slug}`，标题不可转为 ASCII 时用 `{开始日期}-thread-{n}` |
+| 配角 | 名字须出现在 `cast_relations.md` 或 `cast_pool.md` 中；同名条目替换 note 与 since |
+| 输入视图 | Stage 2 只看到 open 线和 90 天内完成的线 |
+
+不符合条件的建议只记 INFO 日志并忽略。旧归档中缺少该字段的 Stage 2 结果视为无变更。
+
 ## 运行边界
 
 近期 episodes 用作上下文，历史文件保留用于审计。没有后台每周去重、自动衰减、按 30 天删除或立即标记 superseded 的任务。已解决主线可由 Stage 2 的 archive 建议移出 active_arc，原 episode 和归档仍保留。

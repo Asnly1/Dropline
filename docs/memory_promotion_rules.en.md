@@ -46,6 +46,20 @@ Supported Chinese negation forms, including like/dislike, need/do-not-need, is/i
 
 Negation normalization retains the predicate. This is bounded matching, not general semantic contradiction detection. A single explicit correction or a more specific statement does not automatically overwrite a fact.
 
+## World timeline
+
+`memory/world_timeline.json` records the character's own threads and supporting-cast notes and is maintained by code. Stage 2 proposes changes through `timeline_update_suggestion`; code adjudicates them as below and commits them with character-side memory after delivery.
+
+| Rule | Enforced conditions |
+| --- | --- |
+| Order | Each letter applies completions, advances, new_threads, then cast_updates, taking only the first item of each |
+| Advance and completion | The thread is open and its last_update is at least 2 days old; advances append to history |
+| New thread | Fewer than 3 open threads after completions; id is `{start date}-{title slug}`, or `{start date}-thread-{n}` when the title has no ASCII slug |
+| Cast | The name must appear in `cast_relations.md` or `cast_pool.md`; an existing entry has its note and since replaced |
+| Input view | Stage 2 sees open threads and threads finished within 90 days |
+
+Suggestions that break these rules are logged at INFO and ignored. Archived Stage 2 results without this field mean no change.
+
 ## Runtime limits
 
 Recent episodes supply context; historical files remain available for audit. No background weekly deduplication, automatic decay, 30-day deletion, or immediate superseded marking is implemented. Stage 2 can archive a resolved active arc; prior episodes and archives remain.

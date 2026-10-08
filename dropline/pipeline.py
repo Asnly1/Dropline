@@ -591,6 +591,7 @@ class PipelineService:
             "stage1_result": stage1_result.to_dict(),
             "inbound_messages": [item.to_dict() for item in inbound_messages],
             "recent_scene_cards": recent_scene_cards,
+            "world_timeline": self.dependencies.memory_manager.world_timeline_view(now=now),
         }
 
     def _compute_batch_id(

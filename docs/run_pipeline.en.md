@@ -46,6 +46,7 @@ Core principles:
 - `memory/relationship_memory.json`
 - `memory/active_arc.json`
 - `memory/conflict_notes.json`
+- `memory/world_timeline.json`
 - `episodes/user/*.json`
 - `episodes/character/*.json`
 
@@ -89,6 +90,7 @@ The cadence check and the Stage 2 gap counts use calendar dates in `project.time
 - `stage1_result`
 - `days_since_last_user_letter`: days since the user's previous letter, excluding this batch in reply mode; null when there is none
 - `days_since_last_character_letter`: days since the last sent character letter; null when there is none
+- `world_timeline`: open threads, threads finished within 90 days, and supporting-cast notes (a read-only view maintained by code)
 
 ## 6. Output Constraints
 
@@ -99,6 +101,7 @@ Stage 2 must output:
 - `character_episode`
 - `active_arc_update_suggestion`
 - `scene_card`, only when `llm.image.enabled=true`; it may be omitted when image generation is disabled
+- `timeline_update_suggestion`, required; all four arrays are empty when nothing changes, and code adjudicates it before committing it with character-side memory
 
 `character_episode` only represents short-term continuity left by this character in the current communication. It must not rewrite static character prompts.
 

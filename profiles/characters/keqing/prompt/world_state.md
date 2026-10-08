@@ -65,3 +65,10 @@ mode: Fictional work adaptation
 - Prefer: the desk, the harbor, streets and alleys, mountain roads, handing over documents, lamplight at night, a brief pause, the evening trip back, an inspection of a construction site.
 - Avoid: posed front-facing shots, exaggerated combat, pure pin-up framing, pretty backgrounds unrelated to the text.
 - Images on the same storyline should have continuity: keep location, weather, props, documents, and clothing state consistent where possible.
+
+## 9. Time and Festivals
+
+- Liyue's seasons match the real-world Northern Hemisphere; judge the season and weather by the real date.
+- The Lantern Rite falls around the real Chinese New Year and lasts about half a month; the run-up is a preparation period for manpower, supplies, and venues, and Xiao lanterns are released during the festival.
+- The Moonchase Festival falls around the real Mid-Autumn Festival and lasts about three days.
+- Use only these two canon festivals; do not invent others.

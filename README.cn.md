@@ -71,7 +71,7 @@ flowchart LR
     CN --> PR["prompt/<br/>persona · world_state<br/>cast_relations · cast_pool<br/>translation_layer"]
     CN --> R["relationships/&lt;rel&gt;/<br/>prompt/relationship.md"]
     CN --> S["sessions/&lt;rel&gt;/"]
-    S --> MEM["memory/<br/>user_profile · relationship_memory<br/>active_arc · conflict_notes"]
+    S --> MEM["memory/<br/>user_profile · relationship_memory<br/>active_arc · conflict_notes · world_timeline"]
     S --> EP["episodes/<br/>user/ + character/"]
     S --> AR["archive/YYYY-MM-DD/run-*"]
 ```
@@ -241,7 +241,7 @@ python3 -m dropline run-once
 
 ## 🧠 记忆系统
 
-session 的记忆分 6 类,Stage 1 只负责**提议**,代码负责**裁决**是否写入:
+session 的记忆分 7 类,Stage 1 只负责**提议**,代码负责**裁决**是否写入:
 
 | 文件 / 目录                       | 类型       | 典型内容                                 |
 | --------------------------------- | ---------- | ---------------------------------------- |
@@ -251,8 +251,9 @@ session 的记忆分 6 类,Stage 1 只负责**提议**,代码负责**裁决**是
 | `episodes/user/*.json`            | 用户短期   | 日常心情、临时烦恼(14~30 天后降权)       |
 | `episodes/character/*.json`       | 角色短期   | 角色本次处理的事务                       |
 | `memory/conflict_notes.json`      | 冲突记录   | 新信息与旧记忆冲突,先入此处等待二次确认  |
+| `memory/world_timeline.json`      | 世界时间线 | 角色自己的事务线与配角近况(最多 3 条开放线) |
 
-这四个记忆文件和 episode 都是纯 JSON 数组,UTF-8 纯文本,可直接打开手工编辑;pipeline 每次运行后会重写它们。
+除 `world_timeline.json` 是 JSON 对象外,其余记忆文件和 episode 都是纯 JSON 数组,UTF-8 纯文本,可直接打开手工编辑;pipeline 每次运行后会重写它们。
 
 晋升门槛严格:一次性情绪、未证实的推测、角色自行补充的细节**不得**晋升。完整规则见 [docs/memory_promotion_rules.md](docs/memory_promotion_rules.md)。
 

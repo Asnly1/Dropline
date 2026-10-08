@@ -13,7 +13,7 @@ from zoneinfo import ZoneInfo
 
 from dropline.documents import load_entries, load_json_file, write_json_file
 from dropline.memory import MemoryManager
-from dropline.memory_policy import memory_policy_text
+from dropline.memory_policy import memory_policy_text, timeline_policy_text
 from dropline.llm_contracts import STAGE1_TASK, build_stage2_task
 from dropline.models import CandidateMemory, GeneratedImage, ModelValidationError, NormalizedInboundMessage, RawInboundMessage, Stage1Result, Stage2Result
 from dropline.pipeline import PipelineDependencies, PipelineService, RunContext
@@ -345,6 +345,26 @@ class PipelineTests(unittest.TestCase):
             for task in (STAGE1_TASK, build_stage2_task(pipeline.settings)):
                 instructions = task.instructions_for(pipeline.settings)
                 self.assertIn(memory_policy_text(), instructions)
+
+    def test_world_timeline_reaches_stage2_payload_and_instructions_only(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            root = Path(tmp_dir)
+            create_test_repo(root)
+            pipeline, _, _ = self._build_pipeline(root)
+            thread = {"id": "2026-03-20-road", "title": "road", "stage": "survey", "status": "open",
+                      "started": "2026-03-20", "last_update": "2026-03-20", "history": []}
+            write_json_file(pipeline.settings.documents.world_timeline, {"threads": [thread], "cast": []})
+
+            with patch("dropline.pipeline.now_in_timezone", return_value=self.fixed_now):
+                outcome = pipeline.run_once()
+
+            self.assertTrue(outcome.success)
+            ai_client = pipeline.dependencies.ai_client
+            self.assertEqual(ai_client.stage2_payloads[0]["world_timeline"],
+                             {"open_threads": [thread], "recent_done_threads": [], "cast": []})
+            self.assertNotIn("world_timeline", ai_client.stage1_payloads[0])
+            self.assertIn(timeline_policy_text(), build_stage2_task(pipeline.settings).instructions_for(pipeline.settings))
+            self.assertNotIn(timeline_policy_text(), STAGE1_TASK.instructions_for(pipeline.settings))
 
     def test_stage2_payload_includes_recent_scene_cards_for_image_diversity(self) -> None:
         with tempfile.TemporaryDirectory() as tmp_dir:

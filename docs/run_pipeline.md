@@ -46,6 +46,7 @@ pipeline_mode: profile_first
 - `memory/relationship_memory.json`
 - `memory/active_arc.json`
 - `memory/conflict_notes.json`
+- `memory/world_timeline.json`
 - `episodes/user/*.json`
 - `episodes/character/*.json`
 
@@ -89,6 +90,7 @@ scheduler / run_once
 - `stage1_result`
 - `days_since_last_user_letter`：今天距上一封用户来信的天数；回信模式下不计本批来信；没有来信时为 null
 - `days_since_last_character_letter`：今天距上一封已发角色信的天数；没有时为 null
+- `world_timeline`：开放事务线、90 天内完成的事务线与配角近况（由代码维护的只读视图）
 
 ## 6. 输出约束
 
@@ -99,6 +101,7 @@ Stage 2 必须输出：
 - `character_episode`
 - `active_arc_update_suggestion`
 - `scene_card`（仅 `llm.image.enabled=true` 时要求；关闭图片时可省略）
+- `timeline_update_suggestion`（必填；没有变化时四个数组为空，由代码裁定后随角色侧记忆提交）
 
 `character_episode` 只代表当前角色本次通信留下的短期连续性，不反向改写静态角色 prompt。
 

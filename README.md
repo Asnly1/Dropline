@@ -71,7 +71,7 @@ flowchart LR
     CN --> PR["prompt/<br/>persona · world_state<br/>cast_relations · cast_pool<br/>translation_layer"]
     CN --> R["relationships/&lt;rel&gt;/<br/>prompt/relationship.md"]
     CN --> S["sessions/&lt;rel&gt;/"]
-    S --> MEM["memory/<br/>user_profile · relationship_memory<br/>active_arc · conflict_notes"]
+    S --> MEM["memory/<br/>user_profile · relationship_memory<br/>active_arc · conflict_notes · world_timeline"]
     S --> EP["episodes/<br/>user/ + character/"]
     S --> AR["archive/YYYY-MM-DD/run-*"]
 ```
@@ -242,7 +242,7 @@ python3 -m dropline run-once
 
 ## 🧠 Memory system
 
-A session's memory is split into six kinds. Stage 1 only **proposes**; code **decides** whether to promote:
+A session's memory is split into seven kinds. Stage 1 only **proposes**; code **decides** whether to promote:
 
 | File / Directory                  | Kind                     | Typical content                                                    |
 | --------------------------------- | ------------------------ | ------------------------------------------------------------------ |
@@ -252,8 +252,9 @@ A session's memory is split into six kinds. Stage 1 only **proposes**; code **de
 | `episodes/user/*.json`            | User short-term          | Daily mood, temporary worries (weight decays after 14–30 days)     |
 | `episodes/character/*.json`       | Character short-term     | What the character handled this turn                               |
 | `memory/conflict_notes.json`      | Conflicts                | New info contradicting old memory — parked here until re-confirmed |
+| `memory/world_timeline.json`      | World timeline           | The character's own threads and supporting-cast notes (max 3 open) |
 
-Both the four memory files and the episodes are plain JSON arrays of entries — UTF-8 text you can open and hand-edit. The pipeline rewrites them after each run.
+Except for `world_timeline.json`, which is a JSON object, the memory files and the episodes are plain JSON arrays of entries — UTF-8 text you can open and hand-edit. The pipeline rewrites them after each run.
 
 Promotion is strict: one-off emotions, unverified speculation, and details the character fabricates **never** get promoted. Full rules: [docs/memory_promotion_rules.en.md](docs/memory_promotion_rules.en.md).
 

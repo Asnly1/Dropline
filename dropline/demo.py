@@ -31,6 +31,7 @@ from .storage import StateStore
 
 
 DEMO_USER_ADDRESS = "you@demo.invalid"
+DEMO_CHARACTER_ADDRESS = "character@demo.invalid"
 DEFAULT_REPLY_SUBJECT = "Reply"
 DEFAULT_PROFILES = {"简体中文": ("刻晴", "青梅竹马"), "English": ("keqing", "childhood-friends")}
 PROMPT_FIELDS = ("persona", "world_state", "cast_relations", "cast_pool", "relationship", "translation_layer")
@@ -170,7 +171,7 @@ def run_demo(
 
 
 def _run_round(service: PipelineService, expected_mode: str, output: TextIO) -> bool:
-    outcome = service.run_once()
+    outcome = service.run_once(respect_cadence=False)
     if not outcome.success:
         print(f"Run failed: {outcome.run_id} [{outcome.error_stage}] {outcome.message}", file=output)
         return False
@@ -181,7 +182,7 @@ def _run_round(service: PipelineService, expected_mode: str, output: TextIO) -> 
 
 
 def _read_reply(path: Path) -> tuple[str, str]:
-    text = path.read_text(encoding="utf-8")
+    text = path.read_text(encoding="utf-8-sig")
     first_line, _, rest = text.partition("\n")
     subject, body = DEFAULT_REPLY_SUBJECT, text
     if first_line.startswith("Subject:"):
@@ -210,7 +211,7 @@ def _default_profile(repo_root: Path, language: str) -> ActiveProfileContext:
 
 
 def _demo_settings(settings: Settings, profile: ActiveProfileContext, temp_root: Path) -> Settings:
-    """Session files, database and run lock live under temp_root; prompts stay in the real repo."""
+    """Session files, database and run lock live under temp_root; prompts stay in the real repo; mail addresses are placeholders."""
     real_docs = _build_document_paths(settings.repo_root, profile)
     documents = replace(
         _build_document_paths(temp_root, profile), **{name: getattr(real_docs, name) for name in PROMPT_FIELDS}
@@ -221,7 +222,12 @@ def _demo_settings(settings: Settings, profile: ActiveProfileContext, temp_root:
         storage=replace(settings.storage, sqlite_path=temp_root / "state.db"),
         documents=documents,
         active_profile=profile,
-        mail=replace(settings.mail, allowlist_senders=(DEMO_USER_ADDRESS,), primary_user_recipient=DEMO_USER_ADDRESS),
+        mail=replace(
+            settings.mail,
+            allowlist_senders=(DEMO_USER_ADDRESS,),
+            primary_user_recipient=DEMO_USER_ADDRESS,
+            character_mailbox=replace(settings.mail.character_mailbox, address=DEMO_CHARACTER_ADDRESS),
+        ),
     )
 
 

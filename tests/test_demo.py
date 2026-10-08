@@ -7,8 +7,8 @@ import unittest
 from datetime import datetime
 from pathlib import Path
 
-from dropline.demo import run_demo
-from dropline.models import GeneratedImage, Stage1Result, Stage2Result
+from dropline.demo import _run_round, run_demo
+from dropline.models import GeneratedImage, RunOutcome, Stage1Result, Stage2Result
 
 from tests.helpers import create_test_repo
 
@@ -48,11 +48,11 @@ class FakeAIClient:
         self.settings.append(settings)
         return self
 
-    def generate_stage1(self, payload: dict) -> Stage1Result:
+    def generate_stage1(self, payload: dict, images=()) -> Stage1Result:
         self.stage1_payloads.append(payload)
         return Stage1Result.from_dict(STAGE1)
 
-    def generate_stage2(self, payload: dict) -> Stage2Result:
+    def generate_stage2(self, payload: dict, images=()) -> Stage2Result:
         return Stage2Result.from_dict(STAGE2)
 
     def generate_image(self, scene_card) -> GeneratedImage:
@@ -108,6 +108,9 @@ class DemoTests(unittest.TestCase):
         self.assertIn("收到你的信了", page)
         self.assertIn(f"Re: {STAGE2['subject']}", page)
         self.assertEqual(len(list((out / "img").iterdir())), 2)
+        for path in out.rglob("*"):
+            if path.is_file():
+                self.assertNotIn(b"character@example.com", path.read_bytes(), path)
 
     def test_leaves_repo_state_untouched_and_removes_temp_session(self) -> None:
         reply_path = self._write_reply()
@@ -140,6 +143,41 @@ class DemoTests(unittest.TestCase):
         self.assertEqual(demo_settings.active_profile.character.slug, "keqing")
         self.assertEqual(demo_settings.active_profile.relationship.slug, "childhood-friends")
 
+
+    def test_out_refuses_unrelated_directory_and_reuses_demo_directory(self) -> None:
+        unrelated = self.root / "notes"
+        unrelated.mkdir()
+        (unrelated / "todo.txt").write_text("keep me", encoding="utf-8")
+        self.assertEqual(self._run(out_dir=str(unrelated)), 1)
+        self.assertEqual([path.name for path in unrelated.iterdir()], ["todo.txt"])
+        self.assertEqual((unrelated / "todo.txt").read_text(encoding="utf-8"), "keep me")
+        self.assertEqual(self.ai.settings, [])
+
+        reused = self.root / "demo"
+        self.assertEqual(self._run(out_dir=str(reused)), 0)
+        self.assertEqual(self._run(out_dir=str(reused)), 0)
+        self.assertEqual(len(self.ai.settings), 2)
+
+    def test_run_round_rejects_unexpected_mode(self) -> None:
+        class InitiativeService:
+            def run_once(self, *, respect_cadence: bool = True) -> RunOutcome:
+                return RunOutcome(success=True, run_id="run-1", mode="initiative", batch_id="initiative-1")
+
+        self.assertFalse(_run_round(InitiativeService(), "reply", self.output))
+        self.assertIn("expected a reply run", self.output.getvalue())
+
+    def test_missing_llm_settings_stop_before_any_model_call(self) -> None:
+        config_path = self.root / "config.yaml"
+        config_path.write_text(
+            config_path.read_text(encoding="utf-8").replace(
+                'api_key: "test-openai-key"', 'api_key: "REPLACE_ME_OPENAI_API_KEY"'
+            ),
+            encoding="utf-8",
+        )
+        with self.assertRaisesRegex(ValueError, "Missing required LLM settings: openai.api_key"):
+            self._run()
+        self.assertEqual(self.ai.settings, [])
+        self.assertFalse((self.root / "demo_output").exists())
 
 if __name__ == "__main__":
     unittest.main()

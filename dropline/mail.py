@@ -260,10 +260,11 @@ def compose_email(
     reply_to_message_id: str | None,
     mode: str,
     message_id: str | None = None,
+    sender_name: str | None = None,
 ) -> EmailMessage:
     mailbox = settings.mail.character_mailbox
     message = EmailMessage()
-    message["From"] = formataddr((current_character_name(settings), mailbox.address))
+    message["From"] = formataddr((sender_name or current_character_name(settings), mailbox.address))
     message["To"] = settings.mail.primary_user_recipient
     final_subject = subject
     if mode == "reply" and not final_subject.lower().startswith("re:"):

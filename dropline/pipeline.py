@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import logging
+import random
 from dataclasses import dataclass, field
 from datetime import date, datetime
 from email import policy
@@ -12,6 +13,7 @@ from .cadence import CadenceDecision, decide_cadence, local_date
 from .config import Settings, validate_live_settings
 from .documents import load_json_file, read_optional_text, read_required_text
 from .images import MAX_IMAGES_PER_MESSAGE, PreparedImage, prepare_image
+from .letter_plan import LetterPlan, choose_letter_plan, parse_cast_names
 from .llm import build_ai_client
 from .mail import (
     IMAPInboundClient,
@@ -62,6 +64,7 @@ class RunContext:
     outbound_message_id: str | None = None
     batch_now: datetime | None = None
     inbound_images: list[PreparedImage] = field(default_factory=list)
+    letter_plan: LetterPlan | None = None
 
 
 class PipelineService:
@@ -231,7 +234,9 @@ class PipelineService:
         context.image_path = Path(existing_outbound.image_path) if existing_outbound.image_path else None
         context.image_generated = context.image_path is not None
         stage1_result = Stage1Result.from_dict(load_json_file(context.stage1_path, default=None))
-        stage2_result = Stage2Result.from_dict(load_json_file(context.stage2_path, default=None))
+        stage2_payload = load_json_file(context.stage2_path, default=None)
+        stage2_result = Stage2Result.from_dict(stage2_payload)
+        context.letter_plan = LetterPlan(**stage2_payload.get("letter_plan", {}))
         inbound_payload = load_json_file(
             context.stage1_path.parent / "normalized_inbound_messages.json", default=None,
         )
@@ -287,12 +292,14 @@ class PipelineService:
     def _run_stage2(self, context: RunContext, stage1_result: Stage1Result) -> Stage2Result:
         context.current_stage = "stage2"
         images, image_entries = self._stage_images(context, "stage2")
+        context.letter_plan = self._choose_letter_plan(context)
         stage2_payload = self._build_stage2_payload(
             mode=context.mode,
             inbound_messages=context.inbound_messages,
             images=image_entries,
             stage1_result=stage1_result,
             now=context.now,
+            letter_plan=context.letter_plan,
         )
         self._log_step(context.run_id, 5, 8, "Calling Stage 2.")
         stage2_result = self.dependencies.ai_client.generate_stage2(stage2_payload, images=images)
@@ -303,7 +310,7 @@ class PipelineService:
             context.run_id,
             context.now,
             "stage2.json",
-            stage2_result.to_dict(),
+            {**stage2_result.to_dict(), "letter_plan": context.letter_plan.to_dict()},
         )
         self._log_step(context.run_id, 5, 8, "Stage 2 completed.", stage2_path=context.stage2_path.name)
         return stage2_result
@@ -330,9 +337,28 @@ class PipelineService:
         ]
         return (viewable if supported else []), entries
 
+    def _choose_letter_plan(self, context: RunContext) -> LetterPlan:
+        first_sent_at = self.dependencies.state_store.get_first_outbound_sent_at()
+        first_letter = local_date(first_sent_at, self.settings.project.timezone) if first_sent_at else None
+        plan = choose_letter_plan(
+            rng=random.Random(f"{self.settings.project.name}:{context.batch_id}"),
+            mode=context.mode,
+            is_bootstrap=self._is_first_run_bootstrap(),
+            days_since_first_letter=(context.now.date() - first_letter).days if first_letter else None,
+            previous_kind=self.dependencies.memory_manager.last_letter_kind(),
+            cast_candidates=parse_cast_names(read_required_text(self.settings.documents.cast_relations)),
+        )
+        self._log_step(context.run_id, 5, 8, "Letter plan chosen.", kind=plan.kind, author=plan.author or "-")
+        return plan
+
     def _maybe_generate_image(self, context: RunContext, stage2_result: Stage2Result) -> None:
         if not self.settings.llm.image.enabled:
             self._log_step(context.run_id, 6, 8, "Image generation disabled by config; sending text-only email.")
+            return
+        if context.letter_plan.kind in {"note", "cast_letter"}:
+            # ponytail: the schema still asks for a scene_card here, wasting one scene design; switch schema by kind if it matters.
+            self._log_step(context.run_id, 6, 8, "Letter kind has no image; sending text-only email.",
+                           kind=context.letter_plan.kind)
             return
         context.current_stage = "image"
         self._log_step(context.run_id, 6, 8, "Generating image from scene card.")
@@ -360,6 +386,7 @@ class PipelineService:
             image_path=context.image_path,
             reply_to_message_id=reply_to_message_id,
             mode=context.mode,
+            sender_name=context.letter_plan.author or None,
         )
         context.outbound_message_id = email_message["Message-ID"]
         if context.outbound_message_id is None:
@@ -404,6 +431,7 @@ class PipelineService:
             stage2_result=stage2_result,
             batch_id=context.batch_id,
             now=batch_now,
+            letter_plan=context.letter_plan,
         )
         self.dependencies.state_store.complete_outbound_run(
             message_id=context.outbound_message_id,
@@ -599,6 +627,7 @@ class PipelineService:
         stage1_result: Stage1Result,
         now: datetime,
         images: Sequence[dict] = (),
+        letter_plan: LetterPlan,
     ) -> dict:
         docs = self.settings.documents
         recent_scene_cards = (
@@ -640,6 +669,7 @@ class PipelineService:
             "images": list(images),
             "recent_scene_cards": recent_scene_cards,
             "world_timeline": self.dependencies.memory_manager.world_timeline_view(now=now),
+            "letter_plan": letter_plan.to_dict(),
         }
 
     def _compute_batch_id(

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from datetime import date
+from functools import partial
 from email.message import EmailMessage
 from pathlib import Path
 import smtplib
@@ -224,6 +225,23 @@ Content-Type: text/plain; charset="utf-8"
         attachments = list(message.iter_attachments())
         self.assertEqual(len(attachments), 1)
         self.assertEqual(attachments[0].get_content_type(), "image/jpeg")
+
+    def test_compose_email_sender_name_overrides_character_display_name(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            root = Path(tmp_dir)
+            create_test_repo(root)
+            settings = load_test_settings(root)
+            compose = partial(
+                mail_module.compose_email, settings, subject="测试", body_text="代笔。", image_path=None,
+                reply_to_message_id=None, mode="initiative",
+            )
+
+            default_from = compose()["From"]
+            ghost_from = compose(sender_name="甘雨")["From"]
+
+        self.assertEqual(default_from.addresses[0].display_name, config_module.current_character_name(settings))
+        self.assertEqual(ghost_from.addresses[0].display_name, "甘雨")
+        self.assertEqual(ghost_from.addresses[0].addr_spec, settings.mail.character_mailbox.address)
 
     def test_imap_fetch_since_uses_oldest_uids_within_limit(self) -> None:
         fake_client = _FakeIMAPClient()

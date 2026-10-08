@@ -7,6 +7,7 @@ import tempfile
 import unittest
 from datetime import timedelta
 from email.message import EmailMessage
+from email.utils import parseaddr
 from datetime import datetime
 from pathlib import Path
 from unittest.mock import patch
@@ -14,7 +15,9 @@ from zoneinfo import ZoneInfo
 
 from PIL import Image
 
+from dropline.config import current_character_name
 from dropline.documents import load_entries, load_json_file, write_json_file
+from dropline.letter_plan import LetterPlan
 from dropline.memory import MemoryManager
 from dropline.memory_policy import memory_policy_text, timeline_policy_text
 from dropline.llm_contracts import STAGE1_TASK, build_stage2_task
@@ -127,7 +130,9 @@ class FakeAIClient:
 
 
 class FailingCharacterMemoryManager(MemoryManager):
-    def write_character_side(self, *, stage2_result: Stage2Result, batch_id: str, now: datetime) -> None:
+    def write_character_side(
+        self, *, stage2_result: Stage2Result, batch_id: str, now: datetime, letter_plan: LetterPlan = LetterPlan(),
+    ) -> None:
         raise RuntimeError("character memory write failed")
 
 
@@ -351,6 +356,8 @@ class PipelineTests(unittest.TestCase):
                 {
                     "summary": "夜里仍记挂着你的近况。",
                     "continuity_value": "记得你这阵子的疲惫。",
+                    "letter_kind": "letter",
+                    "author": "",
                 },
             )
             run_dir = pipeline.settings.documents.session_archive_dir / "2026-03-31" / outcome.run_id
@@ -570,6 +577,68 @@ class PipelineTests(unittest.TestCase):
                     self.assertEqual((timeline["threads"][0]["stage"], timeline["cast"]), ("paving", []))
                 else:
                     self.assertEqual(load_json_file(path, default=None), content)
+
+    def test_note_letter_skips_image_generation(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            root = Path(tmp_dir)
+            create_test_repo(root)
+            pipeline, _, outbound = self._build_pipeline(root)
+            with patch("dropline.pipeline.choose_letter_plan", return_value=LetterPlan("note")):
+                with patch("dropline.pipeline.now_in_timezone", return_value=self.fixed_now):
+                    outcome = pipeline.run_once()
+
+            self.assertTrue(outcome.success, outcome.message)
+            self.assertFalse(outcome.image_generated)
+            self.assertEqual(pipeline.dependencies.ai_client.image_calls, 0)
+            self.assertEqual(pipeline.dependencies.ai_client.stage2_payloads[0]["letter_plan"], {"kind": "note", "author": ""})
+            self.assertEqual(list(outbound.sent_messages[0].iter_attachments()), [])
+
+    def test_cast_letter_is_sent_by_author_and_remembered_for_next_plan(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            root = Path(tmp_dir)
+            create_test_repo(root)
+            pipeline, _, outbound = self._build_pipeline(root)
+            with patch("dropline.pipeline.choose_letter_plan", return_value=LetterPlan("cast_letter", "甘雨")):
+                with patch("dropline.pipeline.now_in_timezone", return_value=self.fixed_now):
+                    outcome = pipeline.run_once()
+
+            self.assertTrue(outcome.success, outcome.message)
+            self.assertEqual(parseaddr(outbound.sent_messages[0]["From"])[0], "甘雨")
+            self.assertEqual(pipeline.dependencies.ai_client.image_calls, 0)
+            episode = load_json_file(
+                pipeline.settings.documents.character_episode_dir / "2026-03-31.json", default=[],
+            )[0]["episode"]
+            self.assertEqual((episode["letter_kind"], episode["author"]), ("cast_letter", "甘雨"))
+
+            with patch("dropline.pipeline.choose_letter_plan", return_value=LetterPlan()) as chooser:
+                with patch("dropline.pipeline.now_in_timezone", return_value=self.fixed_now + timedelta(days=1)):
+                    next_outcome = pipeline.run_once(respect_cadence=False)
+
+            self.assertTrue(next_outcome.success, next_outcome.message)
+            self.assertEqual(chooser.call_args.kwargs["previous_kind"], "cast_letter")
+            self.assertEqual(parseaddr(outbound.sent_messages[1]["From"])[0], current_character_name(pipeline.settings))
+
+    def test_recovery_restores_letter_plan_from_archived_stage2(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            root = Path(tmp_dir)
+            create_test_repo(root)
+            pipeline, _, outbound = self._build_pipeline(root)
+            pipeline.dependencies.memory_manager = FailingCharacterMemoryManager(pipeline.settings)
+            with patch("dropline.pipeline.choose_letter_plan", return_value=LetterPlan("cast_letter", "甘雨")):
+                with patch("dropline.pipeline.now_in_timezone", return_value=self.fixed_now):
+                    first = pipeline.run_once()
+            self.assertFalse(first.success)
+
+            pipeline.dependencies.memory_manager = MemoryManager(pipeline.settings)
+            with patch("dropline.pipeline.now_in_timezone", return_value=self.fixed_now + timedelta(minutes=1)):
+                recovered = pipeline.run_once()
+
+            self.assertTrue(recovered.success, recovered.message)
+            self.assertEqual(len(outbound.sent_messages), 1)
+            episode = load_json_file(
+                pipeline.settings.documents.character_episode_dir / "2026-03-31.json", default=[],
+            )[0]["episode"]
+            self.assertEqual((episode["letter_kind"], episode["author"]), ("cast_letter", "甘雨"))
 
     def test_stage2_payload_includes_recent_scene_cards_for_image_diversity(self) -> None:
         with tempfile.TemporaryDirectory() as tmp_dir:
@@ -861,6 +930,7 @@ class PipelineTests(unittest.TestCase):
             self.assertEqual(outcome.mode, "initiative")
             self.assertEqual(inbound_client.calls, [])
             self.assertEqual(store.get_last_consumed_imap_uid(), 0)
+            self.assertEqual(pipeline.dependencies.ai_client.stage2_payloads[0]["letter_plan"], {"kind": "letter", "author": ""})
 
     def test_non_first_run_uses_first_outbound_date_as_mail_cutoff(self) -> None:
         with tempfile.TemporaryDirectory() as tmp_dir:

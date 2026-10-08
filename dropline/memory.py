@@ -17,6 +17,7 @@ from .documents import (
     read_optional_text,
     write_json_file,
 )
+from .letter_plan import LetterPlan
 from .memory_policy import (
     ACTIVE_ARC_LOOKBACK_DAYS,
     ACTIVE_ARC_MIN_CONFIDENCE,
@@ -87,6 +88,11 @@ class MemoryManager:
             "cast": [item for item in timeline["cast"] if _valid_cast(item)],
         }
 
+    def last_letter_kind(self) -> str | None:
+        files = list_json_files(self.settings.documents.character_episode_dir)
+        entries = load_json_file(files[-1], default=[]) if files else []
+        return entries[-1]["episode"].get("letter_kind") if entries else None
+
     def write_user_side(
         self,
         *,
@@ -121,12 +127,18 @@ class MemoryManager:
             prepare_updates=lambda: self._user_memory_updates(candidates, observations=observations, now=now),
         )
 
-    def write_character_side(self, *, stage2_result: Stage2Result, batch_id: str, now: datetime) -> None:
+    def write_character_side(
+        self, *, stage2_result: Stage2Result, batch_id: str, now: datetime, letter_plan: LetterPlan = LetterPlan(),
+    ) -> None:
         self._commit_episode(
             directory=self.settings.documents.character_episode_dir,
             batch_id=batch_id,
             now=now,
-            episode=stage2_result.character_episode.to_dict(),
+            episode={
+                **stage2_result.character_episode.to_dict(),
+                "letter_kind": letter_plan.kind,
+                "author": letter_plan.author,
+            },
             metadata={"active_arc_suggestion": stage2_result.active_arc_update_suggestion.to_dict()},
             source_message_ids=[batch_id],
             source_dates=[now.date().isoformat()],

@@ -12,7 +12,8 @@ from pathlib import Path
 from unittest.mock import patch
 from zoneinfo import ZoneInfo
 
-from dropline import cli
+from dropline import cli, run_once as run_once_module
+from dropline.models import RunOutcome
 from dropline.storage import StateStore
 
 from tests.helpers import create_test_repo, load_test_settings
@@ -47,6 +48,21 @@ class InteractiveCLITests(unittest.TestCase):
             cli.main(["run-once", "--force"], output=io.StringIO())
 
         run_once.assert_called_once_with("config.yaml", force=True)
+
+    def test_run_once_command_maps_force_to_cadence(self) -> None:
+        skipped = RunOutcome(success=True, run_id="run-skip", mode="initiative", batch_id="b", skipped=True)
+        for force in (False, True):
+            with self.subTest(force=force), tempfile.TemporaryDirectory() as tmp_dir:
+                root = Path(tmp_dir)
+                create_test_repo(root)
+                stdout = io.StringIO()
+                with patch("dropline.run_once.PipelineService") as service, redirect_stdout(stdout):
+                    service.return_value.run_once.return_value = skipped
+                    exit_code = run_once_module.run_once_command(str(root / "config.yaml"), force=force)
+
+                service.return_value.run_once.assert_called_once_with(respect_cadence=not force)
+                self.assertEqual(exit_code, 0)
+                self.assertIn("use --force", stdout.getvalue())
 
     def test_posix_repl_keeps_shell_quoting_and_escape_rules(self) -> None:
         with patch("dropline.cli.sys.platform", "darwin"):

@@ -20,7 +20,7 @@ from dropline.scheduler import (
     pick_target_send_time,
     run_scheduler_tick,
 )
-from dropline.scheduler_tick import scheduler_tick_command
+from dropline.scheduler_tick import SCHEDULE_STATE_KEYS, _classify_tick_event, scheduler_tick_command
 from dropline.storage import StateStore
 
 from tests.helpers import create_test_repo, load_test_settings
@@ -278,12 +278,24 @@ class SchedulerTests(unittest.TestCase):
                 RunOutcome(success=True, run_id="run-skip", mode="initiative", batch_id="batch-skip", skipped=True),
             )
 
-            run_scheduler_tick(settings, pipeline, now=now)
+            with self.assertLogs("dropline.scheduler", level="INFO") as captured:
+                run_scheduler_tick(settings, pipeline, now=now)
             later = run_scheduler_tick(settings, pipeline, now=now + timedelta(minutes=10))
+
+            self.assertIn("Scheduled run skipped by cadence: run-skip", "\n".join(captured.output))
 
             self.assertIsNone(later)
             self.assertEqual(pipeline.run_count, 1)
             self.assertEqual(store.get_kv(SENT_TIME_KEY), now.isoformat())
+
+    def test_tick_event_marks_cadence_skipped_run(self) -> None:
+        started_at = datetime(2026, 4, 2, 22, 0, tzinfo=ZoneInfo("America/Los_Angeles"))
+        state = {key: "" for key in SCHEDULE_STATE_KEYS}
+        skipped = RunOutcome(success=True, run_id="run-skip", mode="initiative", batch_id="b", skipped=True)
+
+        event = _classify_tick_event(started_at=started_at, before_state=state, after_state=state, outcome=skipped)
+
+        self.assertEqual(event, "run_skipped")
 
     def test_run_scheduler_tick_skips_after_send_time_if_already_sent(self) -> None:
         with tempfile.TemporaryDirectory() as tmp_dir:

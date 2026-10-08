@@ -177,7 +177,10 @@ def run_scheduler_tick(
             outcome = pipeline.run_once()
             if outcome.success:
                 _mark_schedule_sent(pipeline, state, current_now)
-                LOGGER.info("Scheduled catch-up succeeded: %s", outcome.run_id)
+                if outcome.skipped:
+                    LOGGER.info("Scheduled catch-up skipped by cadence: %s", outcome.run_id)
+                else:
+                    LOGGER.info("Scheduled catch-up succeeded: %s", outcome.run_id)
             else:
                 LOGGER.error("Scheduled catch-up failed at %s: %s", outcome.error_stage, outcome.message)
             return outcome
@@ -207,7 +210,10 @@ def run_scheduler_tick(
     outcome = pipeline.run_once()
     if outcome.success:
         _mark_schedule_sent(pipeline, state, current_now)
-        LOGGER.info("Scheduled run succeeded: %s", outcome.run_id)
+        if outcome.skipped:
+            LOGGER.info("Scheduled run skipped by cadence: %s", outcome.run_id)
+        else:
+            LOGGER.info("Scheduled run succeeded: %s", outcome.run_id)
     else:
         LOGGER.error("Scheduled run failed at %s: %s", outcome.error_stage, outcome.message)
     return outcome

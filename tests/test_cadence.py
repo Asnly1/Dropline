@@ -51,6 +51,7 @@ class CadenceTests(unittest.TestCase):
 
     def test_local_date_uses_project_timezone(self) -> None:
         self.assertEqual(local_date("2026-04-20T08:00:00+08:00", "America/Los_Angeles"), date(2026, 4, 19))
+        self.assertEqual(local_date("2026-04-20T23:30:00", "America/Los_Angeles"), date(2026, 4, 20))
         self.assertIsNone(local_date("", "America/Los_Angeles"))
 
 

@@ -56,6 +56,8 @@ def _classify_tick_event(
             and not before_state[SENT_TIME_KEY]
         ):
             return "catch_up_yesterday"
+        if outcome.skipped:
+            return "run_skipped"
         return "run_succeeded" if outcome.success else "run_failed"
 
     if (

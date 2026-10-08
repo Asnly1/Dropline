@@ -331,7 +331,9 @@ class StateStore:
                 ),
             )
 
-    def list_unconsumed_inbound(self, *, limit: int | None = None) -> list[StoredInboundMessage]:
+    def list_unconsumed_inbound(
+        self, *, limit: int | None = None, include_consumed: bool = False,
+    ) -> list[StoredInboundMessage]:
         with self._connect() as conn:
             if not self._table_exists(conn, "inbound_messages"):
                 return []
@@ -341,15 +343,35 @@ class StateStore:
                        normalized_text_path, body_text, character_slug, relationship_slug,
                        consumed_batch_id, thread_message_id
                 FROM inbound_messages
-                WHERE character_slug = ? AND relationship_slug = ? AND consumed_batch_id IS NULL
+                WHERE character_slug = ? AND relationship_slug = ? AND (? OR consumed_batch_id IS NULL)
                 ORDER BY imap_uid ASC
                 """
-            params: list[object] = [scope.character_slug, scope.relationship_slug]
+            params: list[object] = [scope.character_slug, scope.relationship_slug, include_consumed]
             if limit is not None:
                 query += " LIMIT ?"
                 params.append(limit)
             rows = conn.execute(query, params).fetchall()
         return [self._build_stored_inbound_message(row) for row in rows]
+
+    def list_sent_outbound_with_run_started_at(self) -> list[tuple[StoredOutboundMessage, str]]:
+        """Read-only: sent outbound rows of this session, each paired with its run's started_at."""
+        with self._connect() as conn:
+            if not self._table_exists(conn, "outbound_messages") or not self._table_exists(conn, "runs"):
+                return []
+            scope = self._require_scope()
+            rows = conn.execute(
+                """
+                SELECT o.message_id, o.sent_at, o.to_email, o.subject, o.raw_path, o.image_path, o.run_id,
+                       o.batch_id, o.character_slug, o.relationship_slug, o.delivery_status,
+                       r.started_at AS run_started_at
+                FROM outbound_messages AS o
+                JOIN runs AS r ON r.run_id = o.run_id
+                    AND r.character_slug = o.character_slug AND r.relationship_slug = o.relationship_slug
+                WHERE o.character_slug = ? AND o.relationship_slug = ? AND o.delivery_status = ?
+                """,
+                (scope.character_slug, scope.relationship_slug, OUTBOUND_SENT),
+            ).fetchall()
+        return [(self._build_stored_outbound_message(row), str(row["run_started_at"])) for row in rows]
 
     def count_unconsumed_inbound(self) -> int:
         with self._connect() as conn:
@@ -1153,43 +1175,3 @@ def _parse_run_started_at(value: str, cutoff: datetime) -> datetime:
     if parsed.tzinfo is not None and cutoff.tzinfo is None:
         return parsed.replace(tzinfo=None)
     return parsed
-
-
-def list_sent_outbound_with_run_started_at(store: StateStore) -> list[tuple[StoredOutboundMessage, str]]:
-    """Read-only: sent outbound rows of the store's session, each paired with its run's started_at."""
-    with store._connect() as conn:
-        if not store._table_exists(conn, "outbound_messages") or not store._table_exists(conn, "runs"):
-            return []
-        scope = store._require_scope()
-        rows = conn.execute(
-            """
-            SELECT o.message_id, o.sent_at, o.to_email, o.subject, o.raw_path, o.image_path, o.run_id, o.batch_id,
-                   o.character_slug, o.relationship_slug, o.delivery_status, r.started_at AS run_started_at
-            FROM outbound_messages AS o
-            JOIN runs AS r ON r.run_id = o.run_id
-                AND r.character_slug = o.character_slug AND r.relationship_slug = o.relationship_slug
-            WHERE o.character_slug = ? AND o.relationship_slug = ? AND o.delivery_status = ?
-            """,
-            (scope.character_slug, scope.relationship_slug, OUTBOUND_SENT),
-        ).fetchall()
-    return [(store._build_stored_outbound_message(row), str(row["run_started_at"])) for row in rows]
-
-
-def list_all_inbound_messages(store: StateStore) -> list[StoredInboundMessage]:
-    """Read-only: every inbound row of the store's session, consumed or not."""
-    with store._connect() as conn:
-        if not store._table_exists(conn, "inbound_messages"):
-            return []
-        scope = store._require_scope()
-        rows = conn.execute(
-            """
-            SELECT imap_uid, message_id, received_at, from_email, subject, raw_path,
-                   normalized_text_path, body_text, character_slug, relationship_slug,
-                   consumed_batch_id, thread_message_id
-            FROM inbound_messages
-            WHERE character_slug = ? AND relationship_slug = ?
-            ORDER BY imap_uid ASC
-            """,
-            (scope.character_slug, scope.relationship_slug),
-        ).fetchall()
-    return [store._build_stored_inbound_message(row) for row in rows]

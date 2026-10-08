@@ -3,7 +3,9 @@ from __future__ import annotations
 import io
 import json
 import tempfile
+import struct
 import unittest
+import zlib
 from datetime import date
 from email.message import EmailMessage
 from pathlib import Path
@@ -21,6 +23,14 @@ def _png_bytes(size: tuple[int, int]) -> bytes:
     buffer = io.BytesIO()
     Image.new("RGB", size, (200, 120, 40)).save(buffer, "PNG")
     return buffer.getvalue()
+
+
+def _png_header_only(width: int, height: int) -> bytes:
+    def chunk(kind: bytes, data: bytes) -> bytes:
+        return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+
+    return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0)) + chunk(
+        b"IEND", b"")
 
 
 def _write_json(path: Path, payload: object) -> None:
@@ -51,7 +61,7 @@ class ExportLettersTests(unittest.TestCase):
         (run1 / "inbox_raw" / "uid-7.eml").write_bytes(eml.as_bytes())
         store.upsert_inbound_message(
             NormalizedInboundMessage(
-                message_id="<in-7@example.com>", imap_uid=7, from_email="user@example.com", subject="Rainy day",
+                message_id="<in-7@example.com>", imap_uid=7, from_email="user@example.com", subject="Rainy <b>x</b>",
                 received_at="2026-05-01T18:00:00+08:00", body_text="It rained all day here.",
                 body_html_present=False, attachments=[],
             ),
@@ -62,7 +72,8 @@ class ExportLettersTests(unittest.TestCase):
             {"content": "User likes rain", "type": "user_profile", "confidence": 0.8},
         ]})
         _write_json(run1 / "stage2.json", {"subject": "Rain", "body": "Rain reply body.",
-                                           "scene_card": {"location": "Jade Chamber"}})
+                                           "scene_card": {"location": "Jade Chamber",
+                                                          "mood": "<script>alert(1)</script>"}})
         (run1 / "scene.png").write_bytes(_png_bytes((2400, 1600)))
         store.record_outbound_message(
             message_id="<out-1@example.com>", sent_at="2026-05-01T20:05:00-07:00", to_email="user@example.com",
@@ -73,7 +84,7 @@ class ExportLettersTests(unittest.TestCase):
                                     finished_at="2026-05-01T20:06:00-07:00")
 
         # Round 2: initiative letter without scene image or normalized json.
-        run2 = archive / "2026-05-03" / "run-2"
+        run2 = self.run2 = archive / "2026-05-03" / "run-2"
         store.start_run("run-2", "2026-05-03T20:00:00-07:00")
         store.update_run_context("run-2", mode="initiative", batch_id="initiative-2026-05-03")
         _write_json(run2 / "stage2.json", {"subject": "Harbor", "body": "Harbor letter body.", "scene_card": None})
@@ -87,11 +98,11 @@ class ExportLettersTests(unittest.TestCase):
     def tearDown(self) -> None:
         self._tmp.cleanup()
 
-    def _export(self, **kwargs) -> str:
+    def _export(self, expected_exit: int = 0, **kwargs) -> str:
         output = io.StringIO()
         exit_code = export_letters(str(self.root / "config.yaml"), out_dir=str(self.out_dir), output=output, **kwargs)
-        self.assertEqual(exit_code, 0)
         self.output = output.getvalue()
+        self.assertEqual(exit_code, expected_exit, self.output)
         return (self.out_dir / "index.html").read_text(encoding="utf-8")
 
     def test_exports_letters_and_downscaled_images(self) -> None:
@@ -119,6 +130,9 @@ class ExportLettersTests(unittest.TestCase):
         self.assertNotIn("Rain reply body.", page)
         self.assertIn("Harbor letter body.", page)
 
+        page = self._export(since=date(2026, 5, 1))
+        self.assertIn("Rain reply body.", page)
+
         page = self._export(until=date(2026, 5, 1))
         self.assertIn("Rain reply body.", page)
         self.assertNotIn("Harbor letter body.", page)
@@ -130,6 +144,43 @@ class ExportLettersTests(unittest.TestCase):
         self.assertIn("<details>", page)
         self.assertIn("User likes rain", page)
         self.assertIn("Jade Chamber", page)
+
+    def test_inbound_and_its_reply_share_one_round(self) -> None:
+        page = self._export()
+
+        rounds = page.split('<section class="round">')[1:]
+        self.assertEqual(len(rounds), 2)
+        self.assertIn("It rained all day here.", rounds[0])
+        self.assertIn("Rain reply body.", rounds[0])
+
+    def test_text_fields_are_escaped(self) -> None:
+        page = self._export(behind_the_scenes=True)
+
+        self.assertIn("Rainy &lt;b&gt;x&lt;/b&gt;", page)
+        self.assertNotIn("<b>x</b>", page)
+        self.assertIn("&lt;script&gt;alert(1)&lt;/script&gt;", page)
+        self.assertNotIn("<script>alert(1)", page)
+
+    def test_refuses_out_dir_not_created_by_export(self) -> None:
+        self.out_dir.mkdir()
+        (self.out_dir / "index.html").write_text("my notes", encoding="utf-8")
+        (self.out_dir / "img").mkdir()
+        (self.out_dir / "img" / "keep.txt").write_text("keep", encoding="utf-8")
+
+        page = self._export(expected_exit=1)
+
+        self.assertIn("Argument error", self.output)
+        self.assertEqual(page, "my notes")
+        self.assertEqual((self.out_dir / "img" / "keep.txt").read_text(encoding="utf-8"), "keep")
+
+    def test_decompression_bomb_image_is_skipped(self) -> None:
+        (self.run2 / "scene.png").write_bytes(_png_header_only(16320, 12240))
+
+        page = self._export()
+
+        self.assertIn("Harbor letter body.", page)
+        self.assertIn("2 images; skipped 1 items.", self.output)
+        self.assertFalse((self.out_dir / "img" / "run-2-scene.jpg").exists())
 
 
 if __name__ == "__main__":

@@ -16,17 +16,17 @@ from pathlib import Path
 from typing import Any, TextIO
 from zoneinfo import ZoneInfo
 
-from PIL import Image
+from PIL import Image, ImageOps
 
 from .mail import plain_text_to_html
 from .models import StoredInboundMessage, StoredOutboundMessage
 from .profile_manager import session_archive_dir
 from .profiles import _resolve_scoped_store
-from .storage import list_all_inbound_messages, list_sent_outbound_with_run_started_at
 
 
 MAX_IMAGE_EDGE = 1200
 JPEG_QUALITY = 80
+GENERATOR_MARKER = '<meta name="generator" content="dropline export">'
 
 PAGE_CSS = """
 body { font-family: Georgia, "Songti SC", serif; line-height: 1.7; max-width: 720px; margin: 0 auto;
@@ -98,7 +98,8 @@ def render_letter_html(letter: Letter) -> str:
 def _render_behind_the_scenes(data: dict[str, Any]) -> str:
     esc = html.escape
     parts = ["<details><summary>stage1 / stage2</summary>"]
-    memories = data.get("candidate_memories") or []
+    memories = data.get("candidate_memories")
+    memories = [memory for memory in memories if isinstance(memory, dict)] if isinstance(memories, list) else []
     if memories:
         parts.append("<h3>candidate_memories</h3><ul>")
         for memory in memories:
@@ -108,7 +109,7 @@ def _render_behind_the_scenes(data: dict[str, Any]) -> str:
             )
         parts.append("</ul>")
     scene_card = data.get("scene_card")
-    if scene_card:
+    if isinstance(scene_card, dict) and scene_card:
         parts.append("<h3>scene_card</h3><dl>")
         parts.extend(f"<dt>{esc(str(key))}</dt><dd>{esc(str(value))}</dd>" for key, value in scene_card.items())
         parts.append("</dl>")
@@ -137,9 +138,16 @@ def export_letters(
     timezone = ZoneInfo(settings.project.timezone)
     archive_root = session_archive_dir(settings.repo_root, character.slug, relationship.slug)
     target = Path(out_dir) if out_dir else settings.repo_root / "export_output" / f"{character.slug}-{relationship.slug}"
-    image_dir = target / "img"
-    shutil.rmtree(image_dir, ignore_errors=True)
-    image_dir.mkdir(parents=True)
+    index_path = target / "index.html"
+    if target.exists() and any(target.iterdir()):
+        if not index_path.is_file() or GENERATOR_MARKER not in index_path.read_text(encoding="utf-8", errors="replace"):
+            print(
+                f"Argument error: --out {target} is not empty and was not created by dropline export; "
+                "choose an empty or new directory.",
+                file=output,
+            )
+            return 1
+    images_out: dict[str, bytes] = {}
 
     def to_local(value: str) -> datetime | None:
         try:
@@ -149,12 +157,12 @@ def export_letters(
         return parsed.replace(tzinfo=timezone) if parsed.tzinfo is None else parsed.astimezone(timezone)
 
     inbound_by_batch: dict[str | None, list[StoredInboundMessage]] = defaultdict(list)
-    for message in list_all_inbound_messages(store):
+    for message in store.list_unconsumed_inbound(include_consumed=True):
         inbound_by_batch[message.consumed_batch_id].append(message)
 
     # Each round: (local date of the round, inbound letters, (outbound, run started_at) or None).
     rounds: list[tuple[datetime | None, list[StoredInboundMessage], tuple[StoredOutboundMessage, str] | None]] = []
-    for outbound, started_at in list_sent_outbound_with_run_started_at(store):
+    for outbound, started_at in store.list_sent_outbound_with_run_started_at():
         rounds.append((to_local(started_at), inbound_by_batch.pop(outbound.batch_id, []), (outbound, started_at)))
     # Inbound not answered by a sent letter (yet) stands as its own round.
     for leftovers in inbound_by_batch.values():
@@ -177,13 +185,17 @@ def export_letters(
         return local.strftime("%Y-%m-%d %H:%M") if local else ""
 
     def save_image(data: bytes, name: str) -> str | None:
+        buffer = BytesIO()
         try:
             with Image.open(BytesIO(data)) as image:
+                image = ImageOps.exif_transpose(image)
                 image.thumbnail((MAX_IMAGE_EDGE, MAX_IMAGE_EDGE))
-                image.convert("RGB").save(image_dir / name, "JPEG", quality=JPEG_QUALITY)
-        except OSError:  # PIL.UnidentifiedImageError is an OSError
+                image.convert("RGB").save(buffer, "JPEG", quality=JPEG_QUALITY)
+        # UnidentifiedImageError is an OSError; DecompressionBombError is not.
+        except (OSError, ValueError, Image.DecompressionBombError):
             stats["skipped"] += 1
             return None
+        images_out[name] = buffer.getvalue()
         stats["images"] += 1
         return f"img/{name}"
 
@@ -251,7 +263,7 @@ def export_letters(
 
     title = html.escape(f"{character.character_name} × {relationship.name}")
     page = (
-        '<!doctype html>\n<html><head><meta charset="utf-8">'
+        f'<!doctype html>\n<html><head><meta charset="utf-8">{GENERATOR_MARKER}'
         '<meta name="viewport" content="width=device-width, initial-scale=1">'
         f"<title>{title}</title><style>{PAGE_CSS}</style><script>{PRINT_SCRIPT}</script></head>"
         f"<body><h1>{title}</h1>"
@@ -259,10 +271,15 @@ def export_letters(
         + "\n".join(sections)
         + "</body></html>\n"
     )
-    (target / "index.html").write_text(page, encoding="utf-8")
+    image_dir = target / "img"
+    shutil.rmtree(image_dir, ignore_errors=True)
+    image_dir.mkdir(parents=True)
+    for name, data in images_out.items():
+        (image_dir / name).write_bytes(data)
+    index_path.write_text(page, encoding="utf-8")
     print(
         f"Exported {stats['inbound']} inbound, {stats['outbound']} outbound, {stats['images']} images; "
-        f"skipped {stats['skipped']} items. Output: {target / 'index.html'}",
+        f"skipped {stats['skipped']} items. Output: {index_path}",
         file=output,
     )
     return 0

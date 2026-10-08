@@ -418,7 +418,7 @@ class LLMTests(unittest.TestCase):
     def test_source_message_id_is_not_natural_language(self) -> None:
         payload = json.loads(_english_stage1_payload_json())
         payload["candidate_memories"][0]["source_message_id"] = "<邮件@example.com>"
-        self.assertEqual(llm._language_mismatches(payload, STAGE1_RESPONSE_SCHEMA, language="English"), [])
+        self.assertIsNone(llm._language_mismatch(payload, STAGE1_RESPONSE_SCHEMA, language="English"))
 
     def test_best_effort_json_keeps_candidate_priority_and_escaped_strings(self) -> None:
         expected = {"nested": [{"text": 'quote " and braces { } and slash \\'}]}
@@ -490,15 +490,33 @@ class LLMTests(unittest.TestCase):
             {"persona", "world_state", "cast_relations", "cast_pool", "translation_layer"},
         )
 
-    def test_chinese_field_violation_uses_symmetric_character_ratio(self) -> None:
-        self.assertTrue(
-            llm._chinese_field_violates_requirement(
-                "I will continue supporting you through this 加油"
-            )
-        )
-        self.assertFalse(llm._chinese_field_violates_requirement("我今天用 Photoshop 修了图"))
-        self.assertFalse(llm._chinese_field_violates_requirement("见字如晤，今夜风很静，一切都好。"))
-        self.assertFalse(llm._chinese_field_violates_requirement(""))
+    def test_chinese_target_tolerates_english_product_names(self) -> None:
+        payload = json.loads(_stage2_payload_json())
+        payload["body"] = "我今天用 Photoshop 修了图，又在 GitHub Actions 里把构建跑通了，你也早点休息。"
+        schema = build_stage2_response_schema(require_scene_card=True)
+        self.assertIsNone(llm._language_mismatch(payload, schema, language="简体中文"))
+
+    def test_chinese_target_rejects_english_output(self) -> None:
+        payload = json.loads(_english_stage2_payload_json())
+        schema = build_stage2_response_schema(require_scene_card=True)
+        self.assertIsNotNone(llm._language_mismatch(payload, schema, language="简体中文"))
+
+    def test_english_target_tolerates_chinese_character_name(self) -> None:
+        payload = json.loads(_english_stage2_payload_json())
+        payload["body"] = "刻晴 read your letter twice tonight. 刻晴 says the exam can wait one evening, and 刻晴 will write again tomorrow."
+        schema = build_stage2_response_schema(require_scene_card=True)
+        self.assertIsNone(llm._language_mismatch(payload, schema, language="English"))
+
+    def test_english_target_rejects_chinese_scene_card(self) -> None:
+        payload = json.loads(_english_stage2_payload_json())
+        payload["scene_card"] = json.loads(_stage2_payload_json())["scene_card"]
+        schema = build_stage2_response_schema(require_scene_card=True)
+        self.assertIsNotNone(llm._language_mismatch(payload, schema, language="English"))
+
+    def test_empty_payload_has_no_language_mismatch(self) -> None:
+        for language in ("English", "简体中文"):
+            with self.subTest(language=language):
+                self.assertIsNone(llm._language_mismatch({}, STAGE1_RESPONSE_SCHEMA, language=language))
 
     def _load_settings(
         self,

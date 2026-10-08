@@ -39,7 +39,7 @@ from .utils import retry_call
 LOGGER = logging.getLogger(__name__)
 
 
-CJK_PATTERN = re.compile(r"[\u3400-\u4dbf\u4e00-\u9fff\u3040-\u30ff\uac00-\ud7af]")
+HAN_PATTERN = re.compile(r"[\u3400-\u4dbf\u4e00-\u9fff]")
 
 IMAGE_INSTRUCTIONS = "Generate exactly one image that matches the prompt. Do not output any extra explanation."
 MAX_IMAGE_BYTES = 20 * 1024 * 1024
@@ -159,46 +159,22 @@ def _collect_translatable_fields(
     return []
 
 
-def _english_field_violates_requirement(value: str) -> bool:
-    stripped = value.strip()
-    if not stripped:
-        return False
-    if CJK_PATTERN.search(stripped):
-        return True
-    letters = [char for char in stripped if char.isalpha()]
-    if not letters:
-        return False
-    latin_letters = [char for char in letters if char.isascii()]
-    return not latin_letters or len(latin_letters) * 2 < len(letters)
-
-
-def _chinese_field_violates_requirement(value: str) -> bool:
-    stripped = value.strip()
-    if not stripped:
-        return False
-    cjk_chars = CJK_PATTERN.findall(stripped)
-    if not cjk_chars:
-        english_words = re.findall(r"[A-Za-z]+(?:'[A-Za-z]+)?", stripped)
-        return len(english_words) >= 4
-    latin_letters = [char for char in stripped if char.isascii() and char.isalpha()]
-    return len(latin_letters) > len(cjk_chars) * 2
-
-
-def _language_mismatches(
-    payload: dict[str, Any],
-    schema: dict[str, Any],
-    *,
-    language: str,
-) -> list[tuple[str, str]]:
-    if language not in {ENGLISH_OUTPUT_LANGUAGE, CHINESE_OUTPUT_LANGUAGE}:
-        return []
-    mismatches: list[tuple[str, str]] = []
-    for path, value in _collect_translatable_fields(payload, schema):
-        if language == ENGLISH_OUTPUT_LANGUAGE and _english_field_violates_requirement(value):
-            mismatches.append((path, value))
-        if language == CHINESE_OUTPUT_LANGUAGE and _chinese_field_violates_requirement(value):
-            mismatches.append((path, value))
-    return mismatches
+def _language_mismatch(payload: dict[str, Any], schema: dict[str, Any], *, language: str) -> str | None:
+    text = "".join(value for _, value in _collect_translatable_fields(payload, schema))
+    letters = [char for char in text if char.isalpha()]
+    # ponytail: tolerances are empirical; one Han character carries roughly the content of 2-3 Latin letters.
+    if language == ENGLISH_OUTPUT_LANGUAGE:
+        target = sum(1 for char in letters if char.isascii())
+        tolerance = 0.05
+    elif language == CHINESE_OUTPUT_LANGUAGE:
+        target = len(HAN_PATTERN.findall(text))
+        tolerance = 0.5
+    else:
+        return None
+    other = len(letters) - target
+    if other <= target * tolerance:
+        return None
+    return f"{other} letters outside the target script vs {target} target-script letters"
 
 
 def _language_repair_payload(
@@ -288,15 +264,14 @@ class StructuredJSONClient(TextOnlyBackedClient):
         model: str,
         output: dict[str, Any],
     ) -> dict[str, Any]:
-        mismatches = _language_mismatches(output, task.schema, language=self.settings.llm.language)
-        if not mismatches:
+        mismatch = _language_mismatch(output, task.schema, language=self.settings.llm.language)
+        if mismatch is None:
             return output
-        sample = "; ".join(f"{path}={value[:40]!r}" for path, value in mismatches[:3])
         LOGGER.warning(
-            "Structured output for %s did not match target language %s; attempting one repair pass. Sample mismatches: %s",
+            "Structured output for %s did not match target language %s; attempting one repair pass. Mismatch: %s",
             task.schema_name,
             self.settings.llm.language,
-            sample,
+            mismatch,
         )
         repaired = self._complete_json(
             model=model,
@@ -309,12 +284,11 @@ class StructuredJSONClient(TextOnlyBackedClient):
             schema_name=task.schema_name,
             schema=task.schema,
         )
-        remaining = _language_mismatches(repaired, task.schema, language=self.settings.llm.language)
-        if remaining:
-            sample = "; ".join(f"{path}={value[:40]!r}" for path, value in remaining[:3])
+        remaining = _language_mismatch(repaired, task.schema, language=self.settings.llm.language)
+        if remaining is not None:
             raise RuntimeError(
                 f"Structured output for schema '{task.schema_name}' could not be repaired to target language "
-                f"'{self.settings.llm.language}'. Sample mismatches: {sample}"
+                f"'{self.settings.llm.language}'. Mismatch: {remaining}"
             )
         return repaired
 

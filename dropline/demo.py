@@ -139,7 +139,10 @@ def run_demo(
                 images=tuple(f"img/{outbound.run_id}-{path.name}" for path in scene_paths[:1]),
                 behind_the_scenes={
                     "candidate_memories": stage1.get("candidate_memories") or [],
-                    "scene_card": stage2.get("scene_card"),
+                    # note and cast_letter send no image, so their scene_card was never rendered.
+                    "scene_card": None
+                    if stage2.get("letter_plan", {}).get("kind") in {"note", "cast_letter"}
+                    else stage2.get("scene_card"),
                 },
             ))
 

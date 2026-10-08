@@ -6,7 +6,7 @@ status: active
 
 # Memory promotion rules
 
-`dropline/memory_policy.py` defines execution thresholds and bilingual runtime instructions; `models.py` defines candidate types. This document is for maintainers, not a static model input. Stage 1 and Stage 2 instructions are generated from the same policy.
+`dropline/memory_policy.py` defines execution thresholds and the English-only runtime instructions; `models.py` defines candidate types. This document is for maintainers, not a static model input. Stage 1 and Stage 2 instructions are generated from the same policy.
 
 ## Commit and recovery
 

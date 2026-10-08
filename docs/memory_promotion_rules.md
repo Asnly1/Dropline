@@ -6,7 +6,7 @@ status: active
 
 # 记忆晋升规则
 
-执行阈值与双语生产提示统一定义于 `dropline/memory_policy.py`，候选类型集合来自 `models.py`。本文是维护说明，不再直接送入模型；Stage 1 和 Stage 2 的 instructions 从同一政策生成。
+执行阈值与生产提示（仅英文版）统一定义于 `dropline/memory_policy.py`，候选类型集合来自 `models.py`。本文是维护说明，不再直接送入模型；Stage 1 和 Stage 2 的 instructions 从同一政策生成。
 
 ## 提交与恢复
 

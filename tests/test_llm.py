@@ -417,7 +417,7 @@ class LLMTests(unittest.TestCase):
 
     def test_source_message_id_is_not_natural_language(self) -> None:
         payload = json.loads(_english_stage1_payload_json())
-        payload["candidate_memories"][0]["source_message_id"] = "<邮件@example.com>"
+        payload["candidate_memories"][0]["source_message_id"] = "<" + "邮" * 40 + "@example.com>"
         self.assertIsNone(llm._language_mismatch(payload, STAGE1_RESPONSE_SCHEMA, language="English"))
 
     def test_best_effort_json_keeps_candidate_priority_and_escaped_strings(self) -> None:
@@ -500,6 +500,15 @@ class LLMTests(unittest.TestCase):
         payload = json.loads(_english_stage2_payload_json())
         schema = build_stage2_response_schema(require_scene_card=True)
         self.assertIsNotNone(llm._language_mismatch(payload, schema, language="简体中文"))
+
+    def test_chinese_target_rejects_body_with_latin_above_half_of_han(self) -> None:
+        body = "今天把项目的持续集成配置重新整理了一遍，构建终于稳定下来，晚上可以早点休息了。GitHub Actions workflow cache"
+        schema = build_stage2_response_schema(require_scene_card=True)
+        self.assertIsNotNone(llm._language_mismatch({"body": body}, schema, language="简体中文"))
+
+    def test_chinese_target_rejects_japanese_kana(self) -> None:
+        schema = build_stage2_response_schema(require_scene_card=True)
+        self.assertIsNotNone(llm._language_mismatch({"body": "ありがとうございます、また明日"}, schema, language="简体中文"))
 
     def test_english_target_tolerates_chinese_character_name(self) -> None:
         payload = json.loads(_english_stage2_payload_json())

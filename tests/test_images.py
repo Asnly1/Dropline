@@ -2,8 +2,9 @@ from __future__ import annotations
 
 import io
 import unittest
+from unittest.mock import patch
 
-from PIL import Image
+from PIL import EpsImagePlugin, Image
 
 from dropline.images import prepare_image
 
@@ -45,6 +46,16 @@ class PrepareImageTests(unittest.TestCase):
         data = _encode(Image.new("RGB", (600, 100), "white"), "PNG")
 
         self.assertIsNone(prepare_image(data))
+
+    def test_eps_disguised_as_png_is_skipped_without_running_ghostscript(self) -> None:
+        eps = b"%!PS-Adobe-3.0 EPSF-3.0\n%%BoundingBox: 0 0 300 300\nshowpage\n"
+
+        with patch.object(EpsImagePlugin, "gs_binary", "gs"), patch("subprocess.check_call") as check_call, \
+                patch("subprocess.Popen") as popen:
+            self.assertIsNone(prepare_image(eps))
+
+        check_call.assert_not_called()
+        popen.assert_not_called()
 
     def test_corrupt_data_is_skipped_without_raising(self) -> None:
         truncated = _encode(Image.new("RGB", (300, 300), "blue"), "JPEG")[:200]

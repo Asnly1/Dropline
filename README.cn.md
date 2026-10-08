@@ -24,7 +24,7 @@
 - ⏰ **跨平台定时调度** — macOS `launchd` / Windows Task Scheduler 一键安装
 - 🔒 **本地存储、可审计** — 运行状态用 SQLite;长期记忆和 episode 都是纯 JSON 文件,人类可读、可手工修改
 
-> ⚠️ **隐私提示 ——「本地」指存储,不指处理。** dropline **不是**本地模型方案:每次运行都会把**来信正文、你的记忆文件、角色 prompt** 发送给你所配置的外部 LLM / 图片 provider(OpenAI、Gemini、Anthropic 等)。只有存储留在你本机,请选用你信任的 provider 来处理这些内容。来信中的图片(JPEG / PNG / WebP,每封最多 5 张)也会发送给支持图片输入的文本 provider;每张图片在 Stage 1 和 Stage 2 各发送一次,会增加请求费用。
+> ⚠️ **隐私提示 ——「本地」指存储,不指处理。** dropline **不是**本地模型方案:每次运行都会把**来信正文、你的记忆文件、角色 prompt** 发送给你所配置的外部 LLM / 图片 provider(OpenAI、Gemini、Anthropic 等)。只有存储留在你本机,请选用你信任的 provider 来处理这些内容。来信中的图片(JPEG / PNG / WebP;跳过过小或无法解码的图片后,每封最多 5 张)也会发送给支持图片输入的文本 provider;每张图片在 Stage 1 和 Stage 2 各发送一次,会增加请求费用。
 
 ---
 

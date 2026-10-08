@@ -24,7 +24,7 @@
 - ⏰ **Cross-platform scheduling** — one-command install for macOS `launchd` and Windows Task Scheduler.
 - 🔒 **Local, auditable storage** — run state in SQLite; long-term memory and episodes are plain JSON files you can read and hand-edit.
 
-> ⚠️ **Privacy — "local" means storage, not processing.** dropline is **not** a local-model setup. Every run sends the incoming mail body, your memory files, and the character prompts to whichever external LLM / image provider you configure (OpenAI, Gemini, Anthropic, …). Only storage stays on your machine — pick a provider you trust with that content. Images in incoming mail (JPEG / PNG / WebP, up to 5 per message) are also sent to the text provider when it supports image input; each image is sent once to Stage 1 and once to Stage 2, which adds to the request cost.
+> ⚠️ **Privacy — "local" means storage, not processing.** dropline is **not** a local-model setup. Every run sends the incoming mail body, your memory files, and the character prompts to whichever external LLM / image provider you configure (OpenAI, Gemini, Anthropic, …). Only storage stays on your machine — pick a provider you trust with that content. Images in incoming mail (JPEG / PNG / WebP; up to 5 per message, counted after skipping tiny or undecodable images) are also sent to the text provider when it supports image input; each image is sent once to Stage 1 and once to Stage 2, which adds to the request cost.
 
 ---
 

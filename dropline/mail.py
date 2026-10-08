@@ -35,7 +35,7 @@ SIGNATURE_PATTERNS = (
     re.compile(r"^Sent from my ", re.IGNORECASE),
 )
 VIEWABLE_IMAGE_TYPES = frozenset({"image/jpeg", "image/png", "image/webp"})
-MAX_IMAGES_PER_MESSAGE = 5
+MAX_IMAGE_PARTS_PER_MESSAGE = 20  # Bounds decoding work; the model cap applies after filtering.
 
 
 @dataclass(frozen=True, slots=True)
@@ -232,7 +232,7 @@ def normalize_inbound_message(raw_message: RawInboundMessage) -> NormalizedInbou
 
 
 def extract_inbound_images(raw_bytes: bytes) -> list[InboundImage]:
-    """Collect image parts in order (inline, attachment, or cid-related), up to MAX_IMAGES_PER_MESSAGE."""
+    """Collect image parts in order (inline, attachment, or cid-related), up to MAX_IMAGE_PARTS_PER_MESSAGE."""
     message = BytesParser(policy=policy.default).parsebytes(raw_bytes)
     images = [
         InboundImage(
@@ -243,7 +243,7 @@ def extract_inbound_images(raw_bytes: bytes) -> list[InboundImage]:
         for part in message.walk()
         if part.get_content_maintype() == "image"
     ]
-    return images[:MAX_IMAGES_PER_MESSAGE]
+    return images[:MAX_IMAGE_PARTS_PER_MESSAGE]
 
 
 def _parse_from_header(header_bytes: bytes) -> str:

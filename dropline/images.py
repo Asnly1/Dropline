@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from PIL import Image, ImageOps
 
 
+MAX_IMAGES_PER_MESSAGE = 5
 MAX_LONG_EDGE = 1568
 MIN_SHORT_EDGE = 128
 JPEG_QUALITY = 85
@@ -25,7 +26,8 @@ class PreparedImage:
 def prepare_image(data: bytes) -> bytes | None:
     """Return an upright RGB JPEG for the model, or None for undecodable or tiny images (logos, tracking pixels)."""
     try:
-        with Image.open(io.BytesIO(data)) as source:
+        # Restrict decoders: content sniffing would otherwise route e.g. EPS to Ghostscript.
+        with Image.open(io.BytesIO(data), formats=("JPEG", "PNG", "WEBP")) as source:
             image = ImageOps.exif_transpose(source).convert("RGB")
     except Exception:  # noqa: BLE001 - untrusted mail data; any decoder failure only skips this image
         return None

@@ -11,7 +11,7 @@ from typing import Any, Sequence
 from .cadence import CadenceDecision, decide_cadence, local_date
 from .config import Settings, validate_live_settings
 from .documents import load_json_file, read_optional_text, read_required_text
-from .images import PreparedImage, prepare_image
+from .images import MAX_IMAGES_PER_MESSAGE, PreparedImage, prepare_image
 from .llm import build_ai_client
 from .mail import (
     IMAPInboundClient,
@@ -706,10 +706,17 @@ def _prepare_batch_images(
     for message in messages:
         if message.imap_uid not in raw_bytes_by_uid:
             continue
+        viewable_count = 0
         for image in extract_inbound_images(raw_bytes_by_uid[message.imap_uid]):
-            data = prepare_image(image.data) if image.viewable else b""
-            if data is None:
-                continue
+            # Unviewable formats stay in the payload without using one of the per-message model slots.
+            data = b""
+            if image.viewable:
+                if viewable_count >= MAX_IMAGES_PER_MESSAGE:
+                    continue
+                data = prepare_image(image.data)
+                if data is None:
+                    continue
+                viewable_count += 1
             content_type = "image/jpeg" if data else image.content_type
             images.append(PreparedImage(message.message_id, len(images) + 1, image.filename, content_type, data))
     return images

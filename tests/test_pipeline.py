@@ -19,7 +19,7 @@ from dropline.memory import MemoryManager
 from dropline.memory_policy import memory_policy_text, timeline_policy_text
 from dropline.llm_contracts import STAGE1_TASK, build_stage2_task
 from dropline.models import CandidateMemory, GeneratedImage, ModelValidationError, NormalizedInboundMessage, RawInboundMessage, Stage1Result, Stage2Result, TimelineAdvance, TimelineUpdateSuggestion
-from dropline.pipeline import PipelineDependencies, PipelineService, RunContext
+from dropline.pipeline import PipelineDependencies, PipelineService, RunContext, _prepare_batch_images
 from dropline.storage import StateStore
 
 from tests.helpers import create_test_repo, load_test_settings
@@ -183,7 +183,14 @@ Content-Type: text/plain; charset="utf-8"
     return RawInboundMessage(imap_uid=uid, raw_bytes=raw)
 
 
-def build_photo_email(uid: int = 1) -> RawInboundMessage:
+def _jpeg(size: tuple[int, int] = (300, 200)) -> bytes:
+    photo = io.BytesIO()
+    Image.new("RGB", size, "orange").save(photo, "JPEG")
+    return photo.getvalue()
+
+
+def build_photo_email(uid: int = 1, parts: list[tuple[bytes, str, str]] | None = None) -> RawInboundMessage:
+    """parts are (data, image subtype, filename); the default is one 300x200 JPEG named sunset.jpg."""
     message = EmailMessage()
     message["From"] = "User <user@example.com>"
     message["To"] = "keqing@example.com"
@@ -191,10 +198,20 @@ def build_photo_email(uid: int = 1) -> RawInboundMessage:
     message["Date"] = "Tue, 31 Mar 2026 21:42:10 +0800"
     message["Message-ID"] = "<photo@example.com>"
     message.set_content("看看今天的晚霞。")
-    photo = io.BytesIO()
-    Image.new("RGB", (300, 200), "orange").save(photo, "JPEG")
-    message.add_attachment(photo.getvalue(), maintype="image", subtype="jpeg", filename="sunset.jpg")
+    for data, subtype, filename in parts or [(_jpeg(), "jpeg", "sunset.jpg")]:
+        message.add_attachment(data, maintype="image", subtype=subtype, filename=filename)
     return RawInboundMessage(imap_uid=uid, raw_bytes=message.as_bytes())
+
+
+def _set_text_providers(root: Path, stage1: str, stage2: str) -> None:
+    config_path = root / "config.yaml"
+    config_path.write_text(
+        config_path.read_text(encoding="utf-8").replace(
+            '  stage1:\n    provider: "openai"\n  stage2:\n    provider: "openai"',
+            f'  stage1:\n    provider: "{stage1}"\n  stage2:\n    provider: "{stage2}"',
+        ),
+        encoding="utf-8",
+    )
 
 
 def _set_config_language(root: Path, language: str) -> None:
@@ -373,14 +390,7 @@ class PipelineTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp_dir:
             root = Path(tmp_dir)
             create_test_repo(root)
-            config_path = root / "config.yaml"
-            config_path.write_text(
-                config_path.read_text(encoding="utf-8").replace(
-                    '  stage1:\n    provider: "openai"\n  stage2:\n    provider: "openai"',
-                    '  stage1:\n    provider: "deepseek"\n  stage2:\n    provider: "deepseek"',
-                ),
-                encoding="utf-8",
-            )
+            _set_text_providers(root, "deepseek", "deepseek")
             pipeline, _, _ = self._build_pipeline(root)
             pipeline.dependencies.inbound_client = FakeInboundClient([build_photo_email()])
             with patch("dropline.pipeline.now_in_timezone", return_value=self.fixed_now), \
@@ -394,6 +404,75 @@ class PipelineTests(unittest.TestCase):
             self.assertEqual(ai_client.stage1_payloads[0]["images"][0]["viewable"], False)
             self.assertEqual(ai_client.stage1_payloads[0]["images"][0]["note"], "not supported by this model")
             self.assertTrue(any("1 image(s)" in line and "deepseek" in line for line in logs.output))
+
+    def test_each_stage_gates_images_by_its_own_provider(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            root = Path(tmp_dir)
+            create_test_repo(root)
+            _set_text_providers(root, "openai", "deepseek")
+            pipeline, _, _ = self._build_pipeline(root)
+            pipeline.dependencies.inbound_client = FakeInboundClient([build_photo_email()])
+            with patch("dropline.pipeline.now_in_timezone", return_value=self.fixed_now), \
+                    self.assertLogs("dropline.pipeline", "WARNING") as logs:
+                self.assertTrue(pipeline.run_once().success)
+
+            ai_client = pipeline.dependencies.ai_client
+            self.assertEqual(len(ai_client.stage1_images[0]), 1)
+            self.assertEqual(ai_client.stage1_payloads[0]["images"][0]["viewable"], True)
+            self.assertEqual(ai_client.stage2_images, [[]])
+            self.assertEqual(ai_client.stage2_payloads[0]["images"][0]["note"], "not supported by this model")
+            image_warnings = [line for line in logs.output if "image(s)" in line]
+            self.assertEqual(len(image_warnings), 1)
+            self.assertIn("stage2 provider deepseek", image_warnings[0])
+
+    def test_only_unviewable_images_do_not_log_warning(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            root = Path(tmp_dir)
+            create_test_repo(root)
+            _set_text_providers(root, "deepseek", "deepseek")
+            pipeline, _, _ = self._build_pipeline(root)
+            pipeline.dependencies.inbound_client = FakeInboundClient(
+                [build_photo_email(parts=[(b"heic", "heic", "IMG_1.HEIC")])]
+            )
+            with patch("dropline.pipeline.now_in_timezone", return_value=self.fixed_now), \
+                    self.assertNoLogs("dropline.pipeline", "WARNING"):
+                self.assertTrue(pipeline.run_once().success)
+
+            entry = pipeline.dependencies.ai_client.stage1_payloads[0]["images"][0]
+            self.assertEqual((entry["viewable"], entry["note"]), (False, "unsupported format"))
+
+    def test_unviewable_image_between_photos_keeps_index_order(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            root = Path(tmp_dir)
+            create_test_repo(root)
+            pipeline, _, _ = self._build_pipeline(root)
+            parts = [(_jpeg(), "jpeg", "a.jpg"), (b"heic", "heic", "b.heic"), (_jpeg(), "jpeg", "c.jpg")]
+            pipeline.dependencies.inbound_client = FakeInboundClient([build_photo_email(parts=parts)])
+            with patch("dropline.pipeline.now_in_timezone", return_value=self.fixed_now):
+                self.assertTrue(pipeline.run_once().success)
+
+            ai_client = pipeline.dependencies.ai_client
+            entries = ai_client.stage1_payloads[0]["images"]
+            self.assertEqual([(item["index"], item["filename"], item["viewable"]) for item in entries],
+                             [(1, "a.jpg", True), (2, "b.heic", False), (3, "c.jpg", True)])
+            self.assertEqual([(image.index, image.filename) for image in ai_client.stage1_images[0]],
+                             [(item["index"], item["filename"]) for item in entries if item["viewable"]])
+
+    def test_per_message_cap_counts_only_images_that_survive_filtering(self) -> None:
+        tiny = io.BytesIO()
+        Image.new("RGB", (40, 40), "white").save(tiny, "PNG")
+        parts = [(tiny.getvalue(), "png", "logo.png"), (b"heic", "heic", "x.heic")]
+        parts += [(_jpeg(), "jpeg", f"{index}.jpg") for index in range(7)]
+        raw = build_photo_email(parts=parts)
+        message = NormalizedInboundMessage(
+            message_id="<photo@example.com>", imap_uid=raw.imap_uid, from_email="user@example.com", subject="photo",
+            received_at="", body_text="", body_html_present=False, attachments=[],
+        )
+
+        images = _prepare_batch_images([message], {raw.imap_uid: raw.raw_bytes})
+
+        self.assertEqual([image.filename for image in images], ["x.heic", "0.jpg", "1.jpg", "2.jpg", "3.jpg", "4.jpg"])
+        self.assertEqual([image.index for image in images], [1, 2, 3, 4, 5, 6])
 
     def test_retry_rebuilds_images_and_attachments_from_raw_path(self) -> None:
         with tempfile.TemporaryDirectory() as tmp_dir:

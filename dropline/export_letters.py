@@ -187,7 +187,8 @@ def export_letters(
     def save_image(data: bytes, name: str) -> str | None:
         buffer = BytesIO()
         try:
-            with Image.open(BytesIO(data)) as image:
+            # Restrict decoders: content sniffing would otherwise route e.g. EPS to Ghostscript.
+            with Image.open(BytesIO(data), formats=("JPEG", "PNG", "WEBP")) as image:
                 image = ImageOps.exif_transpose(image)
                 image.thumbnail((MAX_IMAGE_EDGE, MAX_IMAGE_EDGE))
                 image.convert("RGB").save(buffer, "JPEG", quality=JPEG_QUALITY)

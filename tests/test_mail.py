@@ -108,15 +108,15 @@ class MailNormalizationTests(unittest.TestCase):
         self.assertEqual([image.content_type for image in images], ["image/heic"])
         self.assertFalse(images[0].viewable)
 
-    def test_extract_inbound_images_keeps_first_five_images(self) -> None:
+    def test_extract_inbound_images_keeps_first_twenty_parts(self) -> None:
         message = EmailMessage()
         message.set_content("look")
-        for index in range(7):
+        for index in range(22):
             message.add_attachment(b"jpeg", maintype="image", subtype="jpeg", filename=f"{index}.jpg")
 
         images = extract_inbound_images(message.as_bytes())
 
-        self.assertEqual([image.filename for image in images], [f"{index}.jpg" for index in range(5)])
+        self.assertEqual([image.filename for image in images], [f"{index}.jpg" for index in range(20)])
 
     def test_failed_from_fetch_aborts_scan_and_same_cursor_can_retry(self) -> None:
         fake_client = _FakeIMAPClient()

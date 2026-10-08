@@ -9,8 +9,9 @@ import zlib
 from datetime import date
 from email.message import EmailMessage
 from pathlib import Path
+from unittest.mock import patch
 
-from PIL import Image
+from PIL import EpsImagePlugin, Image
 
 from dropline.export_letters import export_letters
 from dropline.models import NormalizedInboundMessage
@@ -49,7 +50,7 @@ class ExportLettersTests(unittest.TestCase):
         archive = settings.documents.session_archive_dir
 
         # Round 1: a reply to an inbound letter with an inline image, plus a scene image.
-        run1 = archive / "2026-05-01" / "run-1"
+        run1 = self.run1 = archive / "2026-05-01" / "run-1"
         store.start_run("run-1", "2026-05-01T20:00:00-07:00")
         store.update_run_context("run-1", mode="reply", batch_id="batch-1")
         eml = EmailMessage()
@@ -181,6 +182,23 @@ class ExportLettersTests(unittest.TestCase):
         self.assertIn("Harbor letter body.", page)
         self.assertIn("2 images; skipped 1 items.", self.output)
         self.assertFalse((self.out_dir / "img" / "run-2-scene.jpg").exists())
+
+    def test_eps_disguised_as_png_is_skipped_without_running_ghostscript(self) -> None:
+        eml = EmailMessage()
+        eml["Subject"] = "Rainy day"
+        eml.set_content("It rained all day here.")
+        eml.add_attachment(b"%!PS-Adobe-3.0 EPSF-3.0\n%%BoundingBox: 0 0 300 300\nshowpage\n",
+                           maintype="image", subtype="png", filename="rain.png")
+        (self.run1 / "inbox_raw" / "uid-7.eml").write_bytes(eml.as_bytes())
+
+        with patch.object(EpsImagePlugin, "gs_binary", "gs"), patch("subprocess.check_call") as check_call, \
+                patch("subprocess.Popen") as popen:
+            self._export()
+
+        check_call.assert_not_called()
+        popen.assert_not_called()
+        self.assertFalse((self.out_dir / "img" / "7-1.jpg").exists())
+        self.assertIn("skipped 1 items.", self.output)
 
 
 if __name__ == "__main__":

@@ -11,7 +11,7 @@ from unittest.mock import patch
 import dropline.mail as mail_module
 import dropline.config as config_module
 from dropline.config import CharacterMailboxConfig, MailEndpointConfig
-from dropline.mail import IMAPInboundClient, SMTPOutboundClient, normalize_inbound_message
+from dropline.mail import IMAPInboundClient, SMTPOutboundClient, extract_inbound_images, normalize_inbound_message
 from dropline.models import RawInboundMessage, Stage2Result
 from tests.helpers import create_test_repo, load_test_settings
 
@@ -81,6 +81,42 @@ class MailNormalizationTests(unittest.TestCase):
                     normalized = normalize_inbound_message(RawInboundMessage(1, message.as_bytes()))
                     self.assertEqual(normalized.body_text, "hello")
                     self.assertEqual(normalized.body_html_present, subtype == "html")
+
+    def test_extract_inbound_images_collects_inline_related_and_attachment_images(self) -> None:
+        message = EmailMessage()
+        message.set_content("look")
+        message.add_alternative('<p>look<img src="cid:i1"></p>', subtype="html")
+        message.get_payload()[1].add_related(b"png", maintype="image", subtype="png", cid="<i1>")
+        message.add_attachment(b"jpeg", maintype="image", subtype="jpeg", filename="a.jpg", disposition="inline")
+        message.add_attachment(b"webp", maintype="image", subtype="webp", filename="b.webp")
+
+        images = extract_inbound_images(message.as_bytes())
+
+        self.assertEqual(
+            [(image.filename, image.content_type, image.data) for image in images],
+            [("", "image/png", b"png"), ("a.jpg", "image/jpeg", b"jpeg"), ("b.webp", "image/webp", b"webp")],
+        )
+        self.assertTrue(all(image.viewable for image in images))
+
+    def test_extract_inbound_images_marks_heic_as_not_viewable(self) -> None:
+        message = EmailMessage()
+        message.set_content("look")
+        message.add_attachment(b"heic", maintype="image", subtype="heic", filename="IMG_1.HEIC")
+
+        images = extract_inbound_images(message.as_bytes())
+
+        self.assertEqual([image.content_type for image in images], ["image/heic"])
+        self.assertFalse(images[0].viewable)
+
+    def test_extract_inbound_images_keeps_first_five_images(self) -> None:
+        message = EmailMessage()
+        message.set_content("look")
+        for index in range(7):
+            message.add_attachment(b"jpeg", maintype="image", subtype="jpeg", filename=f"{index}.jpg")
+
+        images = extract_inbound_images(message.as_bytes())
+
+        self.assertEqual([image.filename for image in images], [f"{index}.jpg" for index in range(5)])
 
     def test_failed_from_fetch_aborts_scan_and_same_cursor_can_retry(self) -> None:
         fake_client = _FakeIMAPClient()

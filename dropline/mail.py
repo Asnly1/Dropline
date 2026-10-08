@@ -5,6 +5,7 @@ import imaplib
 import logging
 import re
 import smtplib
+from dataclasses import dataclass
 from datetime import date
 from email import policy
 from email.header import decode_header, make_header
@@ -33,6 +34,19 @@ SIGNATURE_PATTERNS = (
     re.compile(r"^--\s*$"),
     re.compile(r"^Sent from my ", re.IGNORECASE),
 )
+VIEWABLE_IMAGE_TYPES = frozenset({"image/jpeg", "image/png", "image/webp"})
+MAX_IMAGES_PER_MESSAGE = 5
+
+
+@dataclass(frozen=True, slots=True)
+class InboundImage:
+    filename: str
+    content_type: str
+    data: bytes
+
+    @property
+    def viewable(self) -> bool:
+        return self.content_type in VIEWABLE_IMAGE_TYPES
 
 
 class InboundMailClient(Protocol):
@@ -215,6 +229,21 @@ def normalize_inbound_message(raw_message: RawInboundMessage) -> NormalizedInbou
         attachments=attachments,
         thread_message_id=thread_message_id,
     )
+
+
+def extract_inbound_images(raw_bytes: bytes) -> list[InboundImage]:
+    """Collect image parts in order (inline, attachment, or cid-related), up to MAX_IMAGES_PER_MESSAGE."""
+    message = BytesParser(policy=policy.default).parsebytes(raw_bytes)
+    images = [
+        InboundImage(
+            filename=part.get_filename() or "",
+            content_type=part.get_content_type(),
+            data=part.get_payload(decode=True) or b"",
+        )
+        for part in message.walk()
+        if part.get_content_maintype() == "image"
+    ]
+    return images[:MAX_IMAGES_PER_MESSAGE]
 
 
 def _parse_from_header(header_bytes: bytes) -> str:

@@ -93,6 +93,7 @@ The cadence check and the Stage 2 gap counts use calendar dates in `project.time
 - `days_since_last_character_letter`: days since the last sent character letter; null when there is none
 - `world_timeline`: open threads, threads finished within 90 days, and supporting-cast notes (a read-only view maintained by code)
 - `images`: the same image list as Stage 1; `viewable` follows whether the Stage 2 provider supports image input
+- `letter_plan`: the letter form chosen by code, `{"kind": "letter" | "note" | "enclosure" | "cast_letter", "author": ""}`; for `cast_letter`, `author` is the supporting character writing on the character's behalf. It is also archived in `stage2.json` for recovery
 
 ## 6. Output Constraints
 
@@ -105,7 +106,7 @@ Stage 2 must output:
 - `scene_card`, only when `llm.image.enabled=true`; it may be omitted when image generation is disabled
 - `timeline_update_suggestion`, required; all four arrays are empty when nothing changes, and code adjudicates it before committing it with character-side memory
 
-`character_episode` only represents short-term continuity left by this character in the current communication. It must not rewrite static character prompts.
+`character_episode` only represents short-term continuity left by this character in the current communication. It must not rewrite static character prompts. When it is committed to `episodes/character`, code adds `letter_kind` and `author` (an empty string unless ghost-written) to `episode`; the next run reads them to tell whether the previous letter was ghost-written.
 
 Every candidate requires the `source_message_id` of one real inbound email. New-entry quotas are counted per source email, and dates come from that email rather than the model's `source_date`. New character arcs require evidence on 2 consecutive calendar days.
 

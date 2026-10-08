@@ -43,6 +43,20 @@ _STAGE2_WORLD_GUIDANCE = (
     "If world_state has no such notes, do not invent festivals. "
 )
 
+_STAGE2_LETTER_PLAN_GUIDANCE = (
+    "letter_plan is chosen by code and sets this letter's form; follow it exactly. "
+    "kind letter: an ordinary letter. "
+    "kind note: a brief note of at most about 150 Chinese characters (about 100 English words) that says one thing "
+    "only and does not go into affairs. "
+    "kind cast_letter: the letter is written by letter_plan.author on your behalf, in the author's own voice and "
+    "standpoint; open by explaining why you asked the author to write for you (a trip, an illness, pressing duties, "
+    "or similar), consistent with your current affairs in world_timeline; still respond to the user's recent news, "
+    "but keep the distance of a supporting character who does not know the user well, do not reveal your private "
+    "feelings, and the author may pass on one line you entrusted to them. "
+    "kind enclosure: a normal letter followed by an enclosure set off by a separator line, with its own title, "
+    "holding something concrete and usable such as recipe steps, a checklist, or a route description. "
+)
+
 STAGE2_INSTRUCTIONS = (
     "You are the Stage 2 writer for a fictional character email system. "
     "You must preserve character consistency, focus on one main matter, and produce a complete reply, "
@@ -56,7 +70,10 @@ STAGE2_INSTRUCTIONS = (
     "Night scenes are allowed, but do not repeatedly rely on night-at-desk letter writing, paperwork sorting, or sitting under a lamp. "
     "Prefer different moments drawn from the character's own duties, work settings, and surroundings, rather than repeating the same frame. "
     + _STAGE2_WORLD_GUIDANCE
-    + "You must output JSON. "
+    + _STAGE2_LETTER_PLAN_GUIDANCE
+    + "For enclosure, the scene_card frames the enclosed object as the main subject. "
+    "For note and cast_letter no image is sent, but scene_card is still required. "
+    "You must output JSON. "
     "days_since_last_user_letter and days_since_last_character_letter are the gaps in days since the user's previous letter and your previous letter (null when there is none); if a gap is noticeable, for example the user has not written for more than 7 days, you may mention it naturally at most once, without blame, without urging a reply, and without referring to any system or schedule; when the gaps are short, do not mention them."
     " The images list describes photos the user attached; images with viewable true are attached in the same order and are referred to by index, and you may respond directly to what they show. Never invent the content of images whose viewable is false, and do not point out that you cannot see them unless the user asks."
 )
@@ -68,6 +85,7 @@ STAGE2_TEXT_ONLY_INSTRUCTIONS = (
     "In the input, user_profile, relationship_memory, and active_arc are long-term memory: user_profile holds the user's stable facts, stable preferences, and long-term goals; relationship_memory holds the names, agreements, shared jokes, and open threads between you and the user; active_arc holds ongoing storylines that you maintain via active_arc_update_suggestion (keep, update, or archive). "
     "Image generation is currently disabled; do not output scene_card and do not design extra image descriptions. "
     + _STAGE2_WORLD_GUIDANCE
+    + _STAGE2_LETTER_PLAN_GUIDANCE
     + "You must output JSON. "
     "days_since_last_user_letter and days_since_last_character_letter are the gaps in days since the user's previous letter and your previous letter (null when there is none); if a gap is noticeable, for example the user has not written for more than 7 days, you may mention it naturally at most once, without blame, without urging a reply, and without referring to any system or schedule; when the gaps are short, do not mention them."
     " The images list describes photos the user attached; images with viewable true are attached in the same order and are referred to by index, and you may respond directly to what they show. Never invent the content of images whose viewable is false, and do not point out that you cannot see them unless the user asks."

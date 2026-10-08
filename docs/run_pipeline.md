@@ -93,6 +93,7 @@ scheduler / run_once
 - `days_since_last_character_letter`：今天距上一封已发角色信的天数；没有时为 null
 - `world_timeline`：开放事务线、90 天内完成的事务线与配角近况（由代码维护的只读视图）
 - `images`：与 Stage 1 相同的图片清单；`viewable` 按 Stage 2 提供方是否支持图片输入判定
+- `letter_plan`：代码选定的信件形式 `{"kind": "letter" | "note" | "enclosure" | "cast_letter", "author": ""}`，`cast_letter` 时 `author` 为代笔配角名；同时随 `stage2.json` 归档，供恢复时使用
 
 ## 6. 输出约束
 
@@ -105,7 +106,7 @@ Stage 2 必须输出：
 - `scene_card`（仅 `llm.image.enabled=true` 时要求；关闭图片时可省略）
 - `timeline_update_suggestion`（必填；没有变化时四个数组为空，由代码裁定后随角色侧记忆提交）
 
-`character_episode` 只代表当前角色本次通信留下的短期连续性，不反向改写静态角色 prompt。
+`character_episode` 只代表当前角色本次通信留下的短期连续性，不反向改写静态角色 prompt。提交到 `episodes/character` 时，代码在 `episode` 中追加 `letter_kind` 与 `author`（非代笔时为空字符串），下一轮据此判断上一封信是否为代笔。
 
 候选记忆必须提供一封实际来信的 `source_message_id`，新增配额按该信单独计算；日期取实际来信日期，不信任模型填写的 `source_date`。角色新主线需连续 2 个自然日的证据。
 

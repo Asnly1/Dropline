@@ -271,6 +271,21 @@ Promotion is strict: one-off emotions, unverified speculation, and details the c
 
 ---
 
+## ✉️ Letter forms
+
+Code picks each letter's form before Stage 2 (seeded by project name and batch, so retries of the same batch get the same form); the model only writes it:
+
+| Form          | Weight | What the user receives                                                                 |
+| ------------- | ------ | -------------------------------------------------------------------------------------- |
+| `letter`      | 70     | An ordinary letter                                                                     |
+| `note`        | 15     | A short note (about 150 Chinese characters / 100 English words) about one thing; no image |
+| `enclosure`   | 8      | A letter with an enclosure after a separator line (recipe, checklist, route); the image centers on the enclosure |
+| `cast_letter` | 7      | A supporting character from `cast_relations.md` writes on the character's behalf; sent under that name, no image |
+
+The first letter is always `letter`. `cast_letter` additionally needs an initiative run, at least 7 days since the first character letter, a previous letter that was not `cast_letter`, and at least one `##` name in `cast_relations.md`; otherwise it falls back to `letter`.
+
+---
+
 ## ⏰ Scheduling
 
 Recommended pattern: **fire `scheduler-tick` on a cron-like interval**, let it decide whether it's actually time to run — no long-lived process.

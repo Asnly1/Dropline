@@ -256,86 +256,22 @@ def _image_instructions(language: str) -> str:
     return IMAGE_INSTRUCTIONS
 
 
-def _extract_openai_chat_text(response: Any) -> str:
-    choices = getattr(response, "choices", None) or []
-    if not choices:
-        return ""
-    message = getattr(choices[0], "message", None)
-    if message is None:
-        return ""
-    content = getattr(message, "content", None)
-    if isinstance(content, str):
-        return content
-    if not isinstance(content, list):
-        return ""
-    chunks: list[str] = []
-    for item in content:
-        if isinstance(item, dict):
-            text = item.get("text")
-            if isinstance(text, str) and text:
-                chunks.append(text)
-            continue
-        if getattr(item, "type", "") != "text":
-            continue
-        text = getattr(item, "text", None)
-        if isinstance(text, str) and text:
-            chunks.append(text)
-            continue
-        value = getattr(text, "value", None)
-        if isinstance(value, str) and value:
-            chunks.append(value)
-    return "".join(chunks)
-
-
-def _strip_markdown_code_fence(text: str) -> str:
-    stripped = text.strip()
-    if not stripped.startswith("```"):
-        return stripped
-    lines = stripped.splitlines()
-    if len(lines) >= 2 and lines[0].startswith("```") and lines[-1].strip() == "```":
-        return "\n".join(lines[1:-1]).strip()
-    return stripped
-
-
-def _extract_first_json_object(text: str) -> str:
-    start = text.find("{")
-    if start < 0:
-        return ""
-    try:
-        _, end = json.JSONDecoder().raw_decode(text, start)
-    except json.JSONDecodeError:
-        return ""
-    return text[start:end]
-
-
 def _load_best_effort_json_object(content: str, *, provider_label: str, schema_name: str) -> dict[str, Any]:
     raw = content.strip()
-    candidates: list[str] = []
-    for candidate in (
-        raw,
-        _strip_markdown_code_fence(raw),
-        _extract_first_json_object(raw),
-        _extract_first_json_object(_strip_markdown_code_fence(raw)),
-    ):
-        candidate = candidate.strip()
-        if candidate and candidate not in candidates:
-            candidates.append(candidate)
-
-    last_error: Exception | None = None
-    for candidate in candidates:
+    text = re.sub(r"^```[^\n]*\n(.*)\n```$", r"\1", raw, flags=re.S)
+    try:
+        parsed = json.loads(text)
+    except json.JSONDecodeError:
         try:
-            parsed = json.loads(candidate)
-        except json.JSONDecodeError as exc:
-            last_error = exc
-            continue
-        if isinstance(parsed, dict):
-            return parsed
+            parsed = json.JSONDecoder().raw_decode(text, text.index("{"))[0]
+        except ValueError as exc:  # no "{" (str.index) or JSONDecodeError
+            snippet = raw[:200].replace("\n", "\\n")
+            raise RuntimeError(
+                f"{provider_label} API returned invalid JSON for schema '{schema_name}'. First 200 chars: {snippet}"
+            ) from exc
+    if not isinstance(parsed, dict):
         raise RuntimeError(f"{provider_label} API returned non-object JSON for schema '{schema_name}'.")
-
-    snippet = raw[:200].replace("\n", "\\n")
-    raise RuntimeError(
-        f"{provider_label} API returned invalid JSON for schema '{schema_name}'. First 200 chars: {snippet}"
-    ) from last_error
+    return parsed
 
 
 class TextOnlyBackedClient:
@@ -440,12 +376,6 @@ def _scene_card_prompt(settings: Settings, scene_card: SceneCard) -> str:
     )
 
 
-def _get_mapping_value(payload: Any, key: str, default: Any = None) -> Any:
-    if isinstance(payload, dict):
-        return payload.get(key, default)
-    return getattr(payload, key, default)
-
-
 def _download_image_bytes(image_url: str, *, provider_label: str) -> bytes:
     def fetch() -> bytes:
         request = Request(image_url, headers={"User-Agent": "dropline/0.1"})
@@ -496,35 +426,6 @@ def _download_image_bytes(image_url: str, *, provider_label: str) -> bytes:
     )
 
 
-def _extract_qwen_image_url(response: Any) -> str:
-    output = _get_mapping_value(response, "output")
-    choices = _get_mapping_value(output, "choices") or _get_mapping_value(response, "choices") or []
-    for choice in choices:
-        message = _get_mapping_value(choice, "message")
-        if message is None:
-            continue
-        content = _get_mapping_value(message, "content") or []
-        for item in content:
-            url = _extract_qwen_content_image_url(item)
-            if url:
-                return url
-    return ""
-
-
-def _extract_qwen_content_image_url(item: Any) -> str:
-    if isinstance(item, str) and item.strip():
-        return item.strip() if item.strip().startswith("http") else ""
-    for key in ("image", "url", "image_url"):
-        value = _get_mapping_value(item, key)
-        if isinstance(value, str) and value.strip():
-            return value.strip()
-        if value is not None:
-            nested_url = _extract_qwen_content_image_url(value)
-            if nested_url:
-                return nested_url
-    return ""
-
-
 class OpenAIBackedClient(StructuredJSONClient):
     provider_name = "openai"
     base_url: str | None = None
@@ -547,7 +448,7 @@ class OpenAIBackedClient(StructuredJSONClient):
             operation_name="OpenAI image generation",
             logger=LOGGER,
         )
-        image_payload = getattr(response.data[0], "b64_json", None) if getattr(response, "data", None) else None
+        image_payload = response.data[0].b64_json
         if not image_payload:
             raise RuntimeError("OpenAI image generation returned no base64 payload.")
         return GeneratedImage(prompt_text=prompt_text, image_bytes=base64.b64decode(image_payload))
@@ -619,7 +520,7 @@ class GeminiBackedClient(StructuredJSONClient):
             operation_name=f"Gemini structured response ({schema_name})",
             logger=LOGGER,
         )
-        content = _extract_gemini_text(response).strip()
+        content = (response.text or "").strip()
         if not content:
             raise RuntimeError(f"Gemini API returned empty output for schema '{schema_name}'.")
         return json.loads(content)
@@ -655,7 +556,7 @@ class AnthropicBackedClient(StructuredJSONClient):
             operation_name=f"Anthropic structured response ({schema_name})",
             logger=LOGGER,
         )
-        content = _extract_anthropic_text(response).strip()
+        content = "".join(block.text for block in response.content if block.type == "text").strip()
         if not content:
             raise RuntimeError(f"Anthropic API returned empty output for schema '{schema_name}'.")
         return json.loads(content)
@@ -699,7 +600,7 @@ class PromptedOpenAICompatibleTextClient(StructuredJSONClient):
             operation_name=f"{self.provider_label} structured response ({schema_name})",
             logger=LOGGER,
         )
-        content = _extract_openai_chat_text(response).strip()
+        content = (response.choices[0].message.content or "").strip()
         if not content:
             raise RuntimeError(f"{self.provider_label} API returned empty output for schema '{schema_name}'.")
         return _load_best_effort_json_object(content, provider_label=self.provider_label, schema_name=schema_name)
@@ -733,15 +634,14 @@ class QwenBackedClient(PromptedOpenAICompatibleTextClient):
             operation_name="Qwen image generation",
             logger=LOGGER,
         )
-        status_code = _get_mapping_value(response, "status_code")
-        if status_code != 200:
-            error_code = _get_mapping_value(response, "code", "unknown")
-            message = str(_get_mapping_value(response, "message", "")).strip()
-            details = f"{error_code}: {message}" if message else str(error_code)
-            raise RuntimeError(f"Qwen image generation failed with status {status_code}: {details}")
-        image_url = _extract_qwen_image_url(response)
-        if not image_url:
-            raise RuntimeError("Qwen image generation returned no image URL.")
+        if response.status_code != 200:
+            message = str(response.message).strip()
+            details = f"{response.code}: {message}" if message else str(response.code)
+            raise RuntimeError(f"Qwen image generation failed with status {response.status_code}: {details}")
+        try:
+            image_url = response.output.choices[0].message.content[0]["image"]
+        except (IndexError, KeyError, AttributeError, TypeError) as exc:
+            raise RuntimeError("Qwen image generation returned no image URL.") from exc
         return GeneratedImage(
             prompt_text=prompt_text,
             image_bytes=_download_image_bytes(image_url, provider_label="Qwen"),
@@ -782,7 +682,7 @@ class DoubaoBackedClient(PromptedOpenAICompatibleTextClient):
             operation_name="Doubao image generation",
             logger=LOGGER,
         )
-        image_url = _get_mapping_value((getattr(response, "data", None) or [None])[0], "url", "")
+        image_url = response.data[0].url
         if not image_url:
             raise RuntimeError("Doubao image generation returned no image URL.")
         return GeneratedImage(
@@ -806,7 +706,7 @@ class GrokBackedClient(OpenAIBackedClient):
             operation_name="Grok image generation",
             logger=LOGGER,
         )
-        image_payload = response.data[0].b64_json if getattr(response, "data", None) else None
+        image_payload = response.data[0].b64_json
         if not image_payload:
             raise RuntimeError("Grok image generation returned no base64 payload.")
         return GeneratedImage(prompt_text=prompt_text, image_bytes=base64.b64decode(image_payload))
@@ -859,44 +759,8 @@ def build_profile_generation_client(settings: Settings) -> Any:
     return build_provider_client(settings, settings.llm.stage2.provider.strip().lower())
 
 
-def _extract_gemini_text(response: Any) -> str:
-    text = getattr(response, "text", None)
-    if isinstance(text, str) and text.strip():
-        return text
-    parts = getattr(response, "parts", None) or []
-    texts = [str(part.text) for part in parts if getattr(part, "text", None)]
-    return "".join(texts)
-
-
 def _extract_gemini_image_bytes(response: Any) -> bytes:
-    parts = getattr(response, "parts", None)
-    if parts is None:
-        parts = []
-        for candidate in getattr(response, "candidates", []) or []:
-            content = getattr(candidate, "content", None)
-            parts.extend(getattr(content, "parts", []) or [])
-    for part in parts:
-        inline_data = getattr(part, "inline_data", None)
-        if inline_data is None:
-            continue
-        data = getattr(inline_data, "data", None)
-        if isinstance(data, bytes):
-            return data
-        if isinstance(data, bytearray):
-            return bytes(data)
-        if isinstance(data, memoryview):
-            return data.tobytes()
-        if isinstance(data, str) and data:
-            return base64.b64decode(data)
-    return b""
-
-
-def _extract_anthropic_text(response: Any) -> str:
-    chunks: list[str] = []
-    for block in getattr(response, "content", []) or []:
-        if getattr(block, "type", "") == "text" and getattr(block, "text", None):
-            chunks.append(str(block.text))
-    return "".join(chunks)
+    return next((part.inline_data.data for part in response.parts or [] if part.inline_data is not None), b"")
 
 
 def render_scene_card_prompt(character_name: str, scene_card: SceneCard, *, language: str = "简体中文") -> str:

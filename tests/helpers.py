@@ -120,6 +120,7 @@ SESSION_MEMORY_FILES = {
     "relationship_memory.json": "[]\n",
     "active_arc.json": "[]\n",
     "conflict_notes.json": "[]\n",
+    "world_timeline.json": "{\"threads\": [], \"cast\": []}\n",
 }
 
 

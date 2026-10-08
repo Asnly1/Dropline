@@ -220,12 +220,40 @@ class SceneCard(LLMOutput):
 
 
 @dataclass(slots=True)
+class TimelineAdvance(LLMOutput):
+    thread_id: str
+    stage: str
+
+
+@dataclass(slots=True)
+class TimelineNewThread(LLMOutput):
+    title: str
+    stage: str
+
+
+@dataclass(slots=True)
+class CastUpdate(LLMOutput):
+    name: str
+    note: str
+
+
+@dataclass(slots=True)
+class TimelineUpdateSuggestion(LLMOutput):
+    advances: list[TimelineAdvance]
+    completions: list[str]
+    new_threads: list[TimelineNewThread]
+    cast_updates: list[CastUpdate]
+
+
+@dataclass(slots=True)
 class Stage2Result(LLMOutput):
     subject: str
     body: str
     character_episode: CharacterEpisode
     active_arc_update_suggestion: ActiveArcUpdateSuggestion
     scene_card: SceneCard | None
+    # Required in the schema; archived stage2.json files without it load as None (no timeline change).
+    timeline_update_suggestion: TimelineUpdateSuggestion | None = None
 
     @classmethod
     def from_dict(cls, payload: Any, name: str = "stage2") -> "Stage2Result":

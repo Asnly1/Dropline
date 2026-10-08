@@ -13,6 +13,10 @@ CHARACTER_ARC_CONSECUTIVE_DAYS = 2
 MAX_ACTIVE_ARCS = 2
 NEW_MEMORY_LIMITS = {"user_profile": 2, "relationship_memory": 1, "active_arc": 1}
 EXPLICIT_MEMORY_PHRASES = ("记住", "长期", "remember", "long-term", "long term")
+MAX_OPEN_TIMELINE_THREADS = 3
+TIMELINE_ADVANCE_MIN_GAP_DAYS = 2
+DONE_THREAD_RETENTION_DAYS = 90
+TIMELINE_ITEMS_PER_LETTER = 1
 
 
 def memory_policy_text() -> str:

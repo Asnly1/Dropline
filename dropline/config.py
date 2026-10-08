@@ -148,6 +148,7 @@ class DocumentPaths:
     relationship_memory: Path
     active_arc: Path
     conflict_notes: Path
+    world_timeline: Path
     user_episode_dir: Path
     character_episode_dir: Path
     session_root: Path
@@ -467,6 +468,7 @@ def _build_document_paths(repo_root: Path, active_profile: ActiveProfileContext 
             relationship_memory=memory_root / "relationship_memory.json",
             active_arc=memory_root / "active_arc.json",
             conflict_notes=memory_root / "conflict_notes.json",
+            world_timeline=memory_root / "world_timeline.json",
             user_episode_dir=episodes_root / "user",
             character_episode_dir=episodes_root / "character",
             session_root=inactive_root,
@@ -492,6 +494,7 @@ def _build_document_paths(repo_root: Path, active_profile: ActiveProfileContext 
         relationship_memory=memory_root / "relationship_memory.json",
         active_arc=memory_root / "active_arc.json",
         conflict_notes=memory_root / "conflict_notes.json",
+        world_timeline=memory_root / "world_timeline.json",
         user_episode_dir=episodes_root / "user",
         character_episode_dir=episodes_root / "character",
         session_root=session_root,

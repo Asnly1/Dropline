@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 from collections import Counter
 from copy import deepcopy
 from dataclasses import replace
@@ -13,22 +14,39 @@ from .documents import (
     list_json_files,
     load_entries,
     load_json_file,
+    read_optional_text,
     write_json_file,
 )
 from .memory_policy import (
     ACTIVE_ARC_LOOKBACK_DAYS,
     ACTIVE_ARC_MIN_CONFIDENCE,
     CHARACTER_ARC_CONSECUTIVE_DAYS,
+    DONE_THREAD_RETENTION_DAYS,
     EXPLICIT_MEMORY_PHRASES,
     MAX_ACTIVE_ARCS,
+    MAX_OPEN_TIMELINE_THREADS,
     NEW_MEMORY_LIMITS,
     RELATIONSHIP_MIN_CONFIDENCE,
     REQUIRED_USER_DATES,
+    TIMELINE_ADVANCE_MIN_GAP_DAYS,
+    TIMELINE_ITEMS_PER_LETTER,
     USER_PROFILE_LOOKBACK_DAYS,
     USER_PROFILE_MIN_CONFIDENCE,
 )
-from .models import CandidateMemory, ConflictNote, ManagedMemoryEntry, ModelValidationError, Stage1Result, Stage2Result
+from .models import (
+    CandidateMemory,
+    ConflictNote,
+    ManagedMemoryEntry,
+    ModelValidationError,
+    Stage1Result,
+    Stage2Result,
+    TimelineUpdateSuggestion,
+)
+from .profile_manager import slugify
 from .utils import hash_text
+
+
+LOGGER = logging.getLogger(__name__)
 
 
 def bootstrap_session_memory(settings: Settings) -> None:
@@ -36,6 +54,8 @@ def bootstrap_session_memory(settings: Settings) -> None:
     ensure_entries_file(settings.documents.relationship_memory)
     ensure_entries_file(settings.documents.active_arc)
     ensure_entries_file(settings.documents.conflict_notes)
+    if not settings.documents.world_timeline.exists():
+        write_json_file(settings.documents.world_timeline, {"threads": [], "cast": []})
     settings.documents.user_episode_dir.mkdir(parents=True, exist_ok=True)
     settings.documents.character_episode_dir.mkdir(parents=True, exist_ok=True)
 
@@ -52,6 +72,19 @@ class MemoryManager:
 
     def recent_character_episodes(self, *, days: int, now: datetime) -> list[dict]:
         return self._recent_episode_payloads(self.settings.documents.character_episode_dir, days=days, now=now)
+
+    def world_timeline_view(self, *, now: datetime) -> dict:
+        timeline = self._load_world_timeline()
+        cutoff = now.date() - timedelta(days=DONE_THREAD_RETENTION_DAYS)
+        return {
+            "open_threads": [item for item in timeline["threads"] if item["status"] == "open"],
+            "recent_done_threads": [
+                {key: item[key] for key in ("id", "title", "stage", "last_update")}
+                for item in timeline["threads"]
+                if item["status"] == "done" and date.fromisoformat(item["last_update"]) >= cutoff
+            ],
+            "cast": timeline["cast"],
+        }
 
     def write_user_side(
         self,
@@ -109,7 +142,7 @@ class MemoryManager:
         metadata: dict,
         source_message_ids: list[str],
         source_dates: list[str],
-        prepare_updates: Callable[[], dict[str, list[dict]]],
+        prepare_updates: Callable[[], dict],
     ) -> None:
         self.bootstrap()
         path = directory / f"{now.date().isoformat()}.json"
@@ -268,7 +301,72 @@ class MemoryManager:
         entries = [ManagedMemoryEntry.from_dict(item) for item in before]
         self._apply_active_arc_suggestion(entries, stage2_result, batch_id=batch_id, now=now)
         after = [item.to_dict() for item in entries]
-        return {"active_arc": after} if after != before else {}
+        updates: dict = {"active_arc": after} if after != before else {}
+        timeline = self._world_timeline_update(stage2_result.timeline_update_suggestion, now=now)
+        if timeline is not None:
+            updates["world_timeline"] = timeline
+        return updates
+
+    def _load_world_timeline(self) -> dict:
+        return load_json_file(self.settings.documents.world_timeline, default={"threads": [], "cast": []})
+
+    def _world_timeline_update(self, suggestion: TimelineUpdateSuggestion | None, *, now: datetime) -> dict | None:
+        """Apply one letter's timeline suggestion; return the new timeline only when it changed."""
+        if suggestion is None:
+            return None
+        before = self._load_world_timeline()
+        timeline = deepcopy(before)
+        threads = timeline["threads"]
+        today = now.date().isoformat()
+
+        def ready(thread_id: str) -> dict | None:
+            thread = next((item for item in threads if item["id"] == thread_id), None)
+            if thread is None or thread["status"] != "open":
+                LOGGER.info("Ignoring timeline suggestion for unknown or closed thread %r.", thread_id)
+                return None
+            if (now.date() - date.fromisoformat(thread["last_update"])).days < TIMELINE_ADVANCE_MIN_GAP_DAYS:
+                LOGGER.info("Ignoring timeline suggestion for thread %r: last update is too recent.", thread_id)
+                return None
+            return thread
+
+        for thread_id in suggestion.completions[:TIMELINE_ITEMS_PER_LETTER]:
+            if thread := ready(thread_id):
+                thread["status"] = "done"
+                thread["last_update"] = today
+        for advance in suggestion.advances[:TIMELINE_ITEMS_PER_LETTER]:
+            stage = advance.stage.strip()
+            if stage and (thread := ready(advance.thread_id)):
+                thread["stage"] = stage
+                thread["last_update"] = today
+                thread["history"].append({"date": today, "stage": stage})
+        for new_thread in suggestion.new_threads[:TIMELINE_ITEMS_PER_LETTER]:
+            title, stage = new_thread.title.strip(), new_thread.stage.strip()
+            if not title or not stage:
+                continue
+            if sum(item["status"] == "open" for item in threads) >= MAX_OPEN_TIMELINE_THREADS:
+                LOGGER.info("Ignoring new timeline thread %r: %s threads already open.", title, MAX_OPEN_TIMELINE_THREADS)
+                continue
+            slug = slugify(title, fallback_prefix="thread")
+            thread_id = f"{today}-{slug}"
+            if not slug.isascii() or any(item["id"] == thread_id for item in threads):
+                thread_id = f"{today}-thread-{len(threads) + 1}"
+            threads.append({
+                "id": thread_id, "title": title, "stage": stage, "status": "open",
+                "started": today, "last_update": today, "history": [{"date": today, "stage": stage}],
+            })
+        for cast_update in suggestion.cast_updates[:TIMELINE_ITEMS_PER_LETTER]:
+            name, note = cast_update.name.strip(), cast_update.note.strip()
+            docs = self.settings.documents
+            cast_text = read_optional_text(docs.cast_relations) + read_optional_text(docs.cast_pool)
+            if not name or not note or name not in cast_text:
+                LOGGER.info("Ignoring cast update for %r: name not found in cast documents.", name)
+                continue
+            entry = next((item for item in timeline["cast"] if item["name"] == name), None)
+            if entry is None:
+                timeline["cast"].append({"name": name, "note": note, "since": today})
+            else:
+                entry.update(note=note, since=today)
+        return timeline if timeline != before else None
 
     def _apply_active_arc_suggestion(
         self, entries: list[ManagedMemoryEntry], stage2_result: Stage2Result, *, batch_id: str, now: datetime,

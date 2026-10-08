@@ -12,10 +12,14 @@ from dropline.memory import MemoryManager
 from dropline.models import (
     ActiveArcUpdateSuggestion,
     CandidateMemory,
+    CastUpdate,
     CharacterEpisode,
     ModelValidationError,
     Stage1Result,
     Stage2Result,
+    TimelineAdvance,
+    TimelineNewThread,
+    TimelineUpdateSuggestion,
     UserDigest,
 )
 
@@ -800,6 +804,118 @@ class MemoryPolicyTests(unittest.TestCase):
         self._write([candidate], {"second": "2026-04-03"}, batch="second")
         self.assertEqual([item["content"] for item in load_entries(self.settings.documents.user_profile)], [candidate.content])
         self.assertEqual(load_entries(self.settings.documents.conflict_notes), [])
+
+
+class WorldTimelineTests(unittest.TestCase):
+    _stage2_with_arc_suggestion = MemoryManagerTests._stage2_with_arc_suggestion
+
+    def setUp(self) -> None:
+        self.directory = tempfile.TemporaryDirectory()
+        self.addCleanup(self.directory.cleanup)
+        root = Path(self.directory.name)
+        create_test_repo(root)
+        self.settings = load_test_settings(root)
+        self.manager = MemoryManager(self.settings)
+
+    def _write(self, day: int, *, batch: str = "", advances=(), completions=(), new_threads=(), cast_updates=()) -> None:
+        stage2 = self._stage2_with_arc_suggestion(action="none", content="")
+        stage2.timeline_update_suggestion = TimelineUpdateSuggestion(
+            advances=[TimelineAdvance(*item) for item in advances],
+            completions=list(completions),
+            new_threads=[TimelineNewThread(*item) for item in new_threads],
+            cast_updates=[CastUpdate(*item) for item in cast_updates],
+        )
+        self.manager.write_character_side(
+            stage2_result=stage2, batch_id=batch or f"day-{day}", now=datetime(2026, 6, day, 12, tzinfo=ZoneInfo("UTC")),
+        )
+
+    def _timeline(self) -> dict:
+        return load_json_file(self.settings.documents.world_timeline, default=None)
+
+    def _open_ids(self) -> list[str]:
+        return [item["id"] for item in self._timeline()["threads"] if item["status"] == "open"]
+
+    def test_new_threads_stop_at_open_limit(self) -> None:
+        self._write(1, new_threads=[("Road repair", "survey")])
+        self._write(2, new_threads=[("归离原商道修缮", "实地复勘")])
+        self._write(3, new_threads=[("Harbor audit", "ledger check")])
+        self._write(4, new_threads=[("Fourth matter", "start")])
+        self.assertEqual(self._open_ids(), ["2026-06-01-road-repair", "2026-06-02-thread-2", "2026-06-03-harbor-audit"])
+
+    def test_one_letter_applies_at_most_one_item_per_kind(self) -> None:
+        self.settings.documents.cast_pool.write_text("甘雨、凝光", encoding="utf-8")
+        self._write(1, new_threads=[("Road repair", "survey"), ("Harbor audit", "ledger check")])
+        self.assertEqual(self._open_ids(), ["2026-06-01-road-repair"])
+        self._write(2, new_threads=[("Harbor audit", "ledger check")])
+        self._write(5, advances=[("2026-06-01-road-repair", "paving"), ("2026-06-02-harbor-audit", "report")],
+                    cast_updates=[("甘雨", "休假"), ("凝光", "出海")])
+        threads = self._timeline()["threads"]
+        self.assertEqual([item["stage"] for item in threads], ["paving", "ledger check"])
+        self.assertEqual(self._timeline()["cast"], [{"name": "甘雨", "note": "休假", "since": "2026-06-05"}])
+
+    def test_advance_and_completion_within_gap_are_ignored(self) -> None:
+        self._write(1, new_threads=[("Road repair", "survey")])
+        before = self.settings.documents.world_timeline.read_bytes()
+        self._write(2, completions=["2026-06-01-road-repair"], advances=[("2026-06-01-road-repair", "paving")])
+        self.assertEqual(self.settings.documents.world_timeline.read_bytes(), before)
+        self._write(3, advances=[("2026-06-01-road-repair", "paving")])
+        thread = self._timeline()["threads"][0]
+        self.assertEqual((thread["stage"], thread["last_update"]), ("paving", "2026-06-03"))
+        self.assertEqual(thread["history"], [{"date": "2026-06-01", "stage": "survey"}, {"date": "2026-06-03", "stage": "paving"}])
+
+    def test_completion_frees_slot_for_new_thread_in_same_letter(self) -> None:
+        for day, title in ((1, "Road repair"), (2, "Harbor audit"), (3, "Granary check")):
+            self._write(day, new_threads=[(title, "start")])
+        self._write(5, completions=["2026-06-01-road-repair"], new_threads=[("Lantern prep", "start")])
+        self.assertEqual(self._timeline()["threads"][0]["status"], "done")
+        self.assertEqual(self._open_ids(), ["2026-06-02-harbor-audit", "2026-06-03-granary-check", "2026-06-05-lantern-prep"])
+
+    def test_done_threads_outside_retention_are_left_out_of_payload(self) -> None:
+        def thread(thread_id: str, status: str, last_update: str) -> dict:
+            return {"id": thread_id, "title": thread_id, "stage": "s", "status": status, "started": "2026-01-01",
+                    "last_update": last_update, "history": []}
+
+        write_json_file(self.settings.documents.world_timeline, {
+            "threads": [thread("old", "done", "2026-01-01"), thread("recent", "done", "2026-05-01"),
+                        thread("open", "open", "2026-01-01")],
+            "cast": [],
+        })
+        view = self.manager.world_timeline_view(now=datetime(2026, 6, 1, tzinfo=ZoneInfo("UTC")))
+        self.assertEqual([item["id"] for item in view["open_threads"]], ["open"])
+        self.assertEqual(view["recent_done_threads"],
+                         [{"id": "recent", "title": "recent", "stage": "s", "last_update": "2026-05-01"}])
+
+    def test_cast_update_requires_name_in_cast_documents(self) -> None:
+        self.settings.documents.cast_pool.write_text("甘雨：月海亭秘书", encoding="utf-8")
+        self._write(1, cast_updates=[("夜兰", "外出")])
+        self.assertEqual(self._timeline()["cast"], [])
+        self._write(2, cast_updates=[("甘雨", "休假")])
+        self._write(3, cast_updates=[("甘雨", "回到月海亭")])
+        self.assertEqual(self._timeline()["cast"], [{"name": "甘雨", "note": "回到月海亭", "since": "2026-06-03"}])
+
+    def test_interrupted_timeline_commit_replays_without_repeating(self) -> None:
+        def interrupted_write(path, payload):
+            write_json_file(path, payload)
+            if path == self.settings.documents.world_timeline:
+                raise OSError("interrupted after timeline write")
+
+        with patch("dropline.memory.write_json_file", side_effect=interrupted_write):
+            with self.assertRaises(OSError):
+                self._write(1, new_threads=[("Road repair", "survey")])
+        self._write(1, new_threads=[("Road repair", "survey")])
+        self._write(1, new_threads=[("Road repair", "survey")])
+        self.assertEqual(self._open_ids(), ["2026-06-01-road-repair"])
+        episodes = load_entries(self.settings.documents.character_episode_dir / "2026-06-01.json")
+        self.assertTrue(episodes[0]["memory_committed"])
+
+    def test_legacy_stage2_without_timeline_suggestion_commits_nothing(self) -> None:
+        payload = self._stage2_with_arc_suggestion(action="none", content="").to_dict()
+        del payload["timeline_update_suggestion"]
+        stage2 = Stage2Result.from_dict(payload)
+        self.assertIsNone(stage2.timeline_update_suggestion)
+        before = self.settings.documents.world_timeline.read_bytes()
+        self.manager.write_character_side(stage2_result=stage2, batch_id="legacy", now=datetime(2026, 6, 1, tzinfo=ZoneInfo("UTC")))
+        self.assertEqual(self.settings.documents.world_timeline.read_bytes(), before)
 
 
 if __name__ == "__main__":

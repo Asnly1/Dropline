@@ -15,7 +15,7 @@ from dropline.documents import load_entries, load_json_file, write_json_file
 from dropline.memory import MemoryManager
 from dropline.memory_policy import memory_policy_text, timeline_policy_text
 from dropline.llm_contracts import STAGE1_TASK, build_stage2_task
-from dropline.models import CandidateMemory, GeneratedImage, ModelValidationError, NormalizedInboundMessage, RawInboundMessage, Stage1Result, Stage2Result
+from dropline.models import CandidateMemory, GeneratedImage, ModelValidationError, NormalizedInboundMessage, RawInboundMessage, Stage1Result, Stage2Result, TimelineAdvance, TimelineUpdateSuggestion
 from dropline.pipeline import PipelineDependencies, PipelineService, RunContext
 from dropline.storage import StateStore
 
@@ -365,6 +365,43 @@ class PipelineTests(unittest.TestCase):
             self.assertNotIn("world_timeline", ai_client.stage1_payloads[0])
             self.assertIn(timeline_policy_text(), build_stage2_task(pipeline.settings).instructions_for(pipeline.settings))
             self.assertNotIn(timeline_policy_text(), STAGE1_TASK.instructions_for(pipeline.settings))
+
+    def test_malformed_world_timeline_is_skipped_and_kept(self) -> None:
+        def thread(**changes) -> dict:
+            item = {"id": "t1", "title": "road", "stage": "survey", "status": "open",
+                    "started": "2026-03-01", "last_update": "2026-03-01", "history": []}
+            item.update(changes)
+            return {key: value for key, value in item.items() if value is not None}
+
+        cases = {
+            "top-level array": [],
+            "open thread without last_update": {"threads": [thread(last_update=None)], "cast": []},
+            "done thread with non-ISO last_update": {"threads": [thread(status="done", last_update="3月1日")], "cast": []},
+            "unknown status": {"threads": [thread(status="paused")], "cast": []},
+            "missing cast": {"threads": [thread()]},
+        }
+        for name, content in cases.items():
+            with self.subTest(case=name), tempfile.TemporaryDirectory() as tmp_dir:
+                root = Path(tmp_dir)
+                create_test_repo(root)
+                pipeline, _, outbound = self._build_pipeline(root)
+                pipeline.dependencies.ai_client.stage2.timeline_update_suggestion = TimelineUpdateSuggestion(
+                    advances=[TimelineAdvance("t1", "paving")], completions=[], new_threads=[], cast_updates=[],
+                )
+                path = pipeline.settings.documents.world_timeline
+                write_json_file(path, content)
+
+                with self.assertLogs("dropline.memory", level="WARNING"):
+                    with patch("dropline.pipeline.now_in_timezone", return_value=self.fixed_now):
+                        outcome = pipeline.run_once()
+
+                self.assertTrue(outcome.success, outcome.message)
+                self.assertEqual(len(outbound.sent_messages), 1)
+                if name == "missing cast":
+                    timeline = load_json_file(path, default=None)
+                    self.assertEqual((timeline["threads"][0]["stage"], timeline["cast"]), ("paving", []))
+                else:
+                    self.assertEqual(load_json_file(path, default=None), content)
 
     def test_stage2_payload_includes_recent_scene_cards_for_image_diversity(self) -> None:
         with tempfile.TemporaryDirectory() as tmp_dir:

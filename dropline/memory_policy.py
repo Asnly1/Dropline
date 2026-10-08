@@ -47,8 +47,9 @@ def memory_policy_text() -> str:
 def timeline_policy_text() -> str:
     return (
         f"World timeline policy: code keeps at most {MAX_OPEN_TIMELINE_THREADS} open threads. "
-        f"Per letter, code applies at most {TIMELINE_ITEMS_PER_LETTER} item from each of completions, advances, "
-        "new_threads, and cast_updates, in that order, so a completion can free a slot for a new thread in the same letter. "
+        f"Per letter, code considers only the first {TIMELINE_ITEMS_PER_LETTER} item of each list and applies "
+        "completions, advances, new_threads, and cast_updates in that order, so a completion can free a slot for a new "
+        "thread in the same letter. "
         "A thread can be advanced or completed only if it is open and its last_update is at least "
         f"{TIMELINE_ADVANCE_MIN_GAP_DAYS} days before today. "
         "A cast_updates name must appear in cast_relations or cast_pool. "

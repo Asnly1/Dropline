@@ -876,14 +876,24 @@ class WorldTimelineTests(unittest.TestCase):
                     "last_update": last_update, "history": []}
 
         write_json_file(self.settings.documents.world_timeline, {
-            "threads": [thread("old", "done", "2026-01-01"), thread("recent", "done", "2026-05-01"),
-                        thread("open", "open", "2026-01-01")],
+            "threads": [thread("old", "done", "2026-03-02"), thread("edge", "done", "2026-03-03"),
+                        thread("recent", "done", "2026-05-01"), thread("open", "open", "2026-01-01")],
             "cast": [],
         })
         view = self.manager.world_timeline_view(now=datetime(2026, 6, 1, tzinfo=ZoneInfo("UTC")))
         self.assertEqual([item["id"] for item in view["open_threads"]], ["open"])
-        self.assertEqual(view["recent_done_threads"],
-                         [{"id": "recent", "title": "recent", "stage": "s", "last_update": "2026-05-01"}])
+        self.assertEqual(view["recent_done_threads"], [
+            {"id": "edge", "title": "edge", "stage": "s", "last_update": "2026-03-03"},
+            {"id": "recent", "title": "recent", "stage": "s", "last_update": "2026-05-01"},
+        ])
+
+    def test_fallback_thread_id_skips_existing_ids(self) -> None:
+        self._write(1, new_threads=[("Road repair", "survey")])
+        timeline = self._timeline()
+        timeline["threads"][0]["id"] = "2026-06-01-thread-2"
+        write_json_file(self.settings.documents.world_timeline, timeline)
+        self._write(1, batch="second", new_threads=[("归离原商道修缮", "实地复勘")])
+        self.assertEqual(self._open_ids(), ["2026-06-01-thread-2", "2026-06-01-thread-3"])
 
     def test_cast_update_requires_name_in_cast_documents(self) -> None:
         self.settings.documents.cast_pool.write_text("甘雨：月海亭秘书", encoding="utf-8")

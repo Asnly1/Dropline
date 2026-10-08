@@ -420,6 +420,16 @@ class LLMTests(unittest.TestCase):
         payload["candidate_memories"][0]["source_message_id"] = "<" + "邮" * 40 + "@example.com>"
         self.assertIsNone(llm._language_mismatch(payload, STAGE1_RESPONSE_SCHEMA, language="English"))
 
+    def test_timeline_ids_are_not_natural_language(self) -> None:
+        payload = json.loads(_stage2_payload_json())
+        thread_id = "2026-06-01-" + "road-repair-" * 20
+        payload["timeline_update_suggestion"] = {
+            "advances": [{"thread_id": thread_id, "stage": "路基压实"}], "completions": [thread_id],
+            "new_threads": [], "cast_updates": [],
+        }
+        schema = build_stage2_response_schema(require_scene_card=True)
+        self.assertIsNone(llm._language_mismatch(payload, schema, language="简体中文"))
+
     def test_best_effort_json_keeps_candidate_priority_and_escaped_strings(self) -> None:
         expected = {"nested": [{"text": 'quote " and braces { } and slash \\'}]}
         encoded = json.dumps(expected)

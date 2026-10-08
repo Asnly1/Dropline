@@ -36,6 +36,7 @@ _STAGE2_WORLD_GUIDANCE = (
     "timeline_update_suggestion is required; use empty arrays when nothing changes. "
     "advances and completions may only cite ids that exist in open_threads; propose a new thread only when no open "
     "thread fits the matter you write about; propose a completion when a thread is close to wrapping up. "
+    "Do not propose both a completion and an advance for the same thread in one letter. "
     "Use generated_at and any notes on time, seasons, and festivals in world_state to place the letter in the world's "
     "calendar; bring an ongoing or upcoming festival in naturally when it fits, without mentioning it in every letter. "
     "If world_state has no such notes, do not invent festivals. "

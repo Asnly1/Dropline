@@ -74,16 +74,17 @@ class MemoryManager:
         return self._recent_episode_payloads(self.settings.documents.character_episode_dir, days=days, now=now)
 
     def world_timeline_view(self, *, now: datetime) -> dict:
-        timeline = self._load_world_timeline()
+        timeline = self._load_world_timeline() or {"threads": [], "cast": []}
+        threads = [item for item in timeline["threads"] if _valid_thread(item)]
         cutoff = now.date() - timedelta(days=DONE_THREAD_RETENTION_DAYS)
         return {
-            "open_threads": [item for item in timeline["threads"] if item["status"] == "open"],
+            "open_threads": [item for item in threads if item["status"] == "open"],
             "recent_done_threads": [
                 {key: item[key] for key in ("id", "title", "stage", "last_update")}
-                for item in timeline["threads"]
+                for item in threads
                 if item["status"] == "done" and date.fromisoformat(item["last_update"]) >= cutoff
             ],
-            "cast": timeline["cast"],
+            "cast": [item for item in timeline["cast"] if _valid_cast(item)],
         }
 
     def write_user_side(
@@ -307,16 +308,41 @@ class MemoryManager:
             updates["world_timeline"] = timeline
         return updates
 
-    def _load_world_timeline(self) -> dict:
-        return load_json_file(self.settings.documents.world_timeline, default={"threads": [], "cast": []})
+    def _load_world_timeline(self) -> dict | None:
+        """Load the hand-editable timeline; None means unusable, so callers treat it as empty and never write it."""
+        path = self.settings.documents.world_timeline
+        try:
+            timeline = load_json_file(path, default={"threads": [], "cast": []})
+        except ValueError as exc:
+            LOGGER.warning("Ignoring unreadable world timeline %s: %s", path, exc)
+            return None
+        if not isinstance(timeline, dict):
+            LOGGER.warning("Ignoring world timeline %s: top level must be an object.", path)
+            return None
+        for key in ("threads", "cast"):
+            if key not in timeline:
+                LOGGER.warning("World timeline %s has no %r list; treating it as empty.", path, key)
+            if not isinstance(timeline.setdefault(key, []), list):
+                LOGGER.warning("Ignoring world timeline %s: %r must be a list.", path, key)
+                return None
+        # Malformed entries are skipped by readers but kept in the file, so hand edits are never dropped.
+        for item in timeline["threads"]:
+            if not _valid_thread(item):
+                LOGGER.warning("Skipping malformed world timeline thread in %s: %r", path, item)
+        for item in timeline["cast"]:
+            if not _valid_cast(item):
+                LOGGER.warning("Skipping malformed world timeline cast entry in %s: %r", path, item)
+        return timeline
 
     def _world_timeline_update(self, suggestion: TimelineUpdateSuggestion | None, *, now: datetime) -> dict | None:
         """Apply one letter's timeline suggestion; return the new timeline only when it changed."""
         if suggestion is None:
             return None
         before = self._load_world_timeline()
+        if before is None:
+            return None
         timeline = deepcopy(before)
-        threads = timeline["threads"]
+        threads = [item for item in timeline["threads"] if _valid_thread(item)]
         today = now.date().isoformat()
 
         def ready(thread_id: str) -> dict | None:
@@ -346,11 +372,14 @@ class MemoryManager:
             if sum(item["status"] == "open" for item in threads) >= MAX_OPEN_TIMELINE_THREADS:
                 LOGGER.info("Ignoring new timeline thread %r: %s threads already open.", title, MAX_OPEN_TIMELINE_THREADS)
                 continue
+            ids = {item.get("id") for item in timeline["threads"] if isinstance(item, dict)}
             slug = slugify(title, fallback_prefix="thread")
-            thread_id = f"{today}-{slug}"
-            if not slug.isascii() or any(item["id"] == thread_id for item in threads):
-                thread_id = f"{today}-thread-{len(threads) + 1}"
-            threads.append({
+            thread_id = f"{today}-{slug}" if slug.isascii() else ""
+            n = len(timeline["threads"])
+            while not thread_id or thread_id in ids:
+                n += 1
+                thread_id = f"{today}-thread-{n}"
+            timeline["threads"].append({
                 "id": thread_id, "title": title, "stage": stage, "status": "open",
                 "started": today, "last_update": today, "history": [{"date": today, "stage": stage}],
             })
@@ -361,7 +390,7 @@ class MemoryManager:
             if not name or not note or name not in cast_text:
                 LOGGER.info("Ignoring cast update for %r: name not found in cast documents.", name)
                 continue
-            entry = next((item for item in timeline["cast"] if item["name"] == name), None)
+            entry = next((item for item in timeline["cast"] if _valid_cast(item) and item["name"] == name), None)
             if entry is None:
                 timeline["cast"].append({"name": name, "note": note, "since": today})
             else:
@@ -520,6 +549,25 @@ class MemoryManager:
         existing_norm = _normalize_memory(_strip_negation(existing_content))
         new_norm = _normalize_memory(_strip_negation(new_content))
         return existing_norm == new_norm and _has_negation(existing_content) != _has_negation(new_content)
+
+
+def _valid_thread(item: object) -> bool:
+    if not (
+        isinstance(item, dict)
+        and all(isinstance(item.get(key), str) for key in ("id", "title", "stage", "last_update"))
+        and item.get("status") in {"open", "done"}
+        and isinstance(item.get("history"), list)
+    ):
+        return False
+    try:
+        date.fromisoformat(item["last_update"])
+    except ValueError:
+        return False
+    return True
+
+
+def _valid_cast(item: object) -> bool:
+    return isinstance(item, dict) and isinstance(item.get("name"), str) and isinstance(item.get("note"), str)
 
 
 def _normalize_memory(value: str) -> str:

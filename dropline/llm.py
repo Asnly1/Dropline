@@ -50,6 +50,7 @@ LANGUAGE_REPAIR_INSTRUCTIONS = (
     "You will receive a JSON object that already conforms to the target schema, but its natural-language content does not strictly use the target language. "
     "You may only rewrite language; do not change structure, field names, field count, enum values, source_message_id, Markdown hierarchy, factual meaning, detail density, or JSON shape. "
     "Rewrite every natural-language field completely into the target language, including all scene_card fields. "
+    "Do not change any id values, such as thread_id or the ids listed in completions. "
     "Do not keep source-language fragments. "
     "Do not output anything except JSON."
 )
@@ -136,7 +137,7 @@ def _collect_translatable_fields(
         fields: list[tuple[str, str]] = []
         properties = schema.get("properties", {})
         for key, value in payload.items():
-            if key == "source_message_id":
+            if key in {"source_message_id", "thread_id", "completions"}:
                 continue
             property_schema = properties.get(key)
             if isinstance(property_schema, dict):

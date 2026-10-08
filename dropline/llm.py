@@ -448,7 +448,7 @@ class OpenAIBackedClient(StructuredJSONClient):
             operation_name="OpenAI image generation",
             logger=LOGGER,
         )
-        image_payload = response.data[0].b64_json
+        image_payload = response.data[0].b64_json if response.data else None
         if not image_payload:
             raise RuntimeError("OpenAI image generation returned no base64 payload.")
         return GeneratedImage(prompt_text=prompt_text, image_bytes=base64.b64decode(image_payload))
@@ -682,7 +682,7 @@ class DoubaoBackedClient(PromptedOpenAICompatibleTextClient):
             operation_name="Doubao image generation",
             logger=LOGGER,
         )
-        image_url = response.data[0].url
+        image_url = response.data[0].url if response.data else None
         if not image_url:
             raise RuntimeError("Doubao image generation returned no image URL.")
         return GeneratedImage(
@@ -706,7 +706,7 @@ class GrokBackedClient(OpenAIBackedClient):
             operation_name="Grok image generation",
             logger=LOGGER,
         )
-        image_payload = response.data[0].b64_json
+        image_payload = response.data[0].b64_json if response.data else None
         if not image_payload:
             raise RuntimeError("Grok image generation returned no base64 payload.")
         return GeneratedImage(prompt_text=prompt_text, image_bytes=base64.b64decode(image_payload))

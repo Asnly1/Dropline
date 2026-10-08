@@ -491,8 +491,8 @@ class LLMTests(unittest.TestCase):
         without_scene = build_stage2_response_schema(require_scene_card=False)
         self.assertIn("scene_card", with_scene["required"])
         self.assertNotIn("scene_card", without_scene["required"])
-        self.assertIn("scene_card", without_scene["properties"])
-        self.assertEqual(without_scene["properties"]["scene_card"], SCENE_CARD_RESPONSE_SCHEMA)
+        self.assertNotIn("scene_card", without_scene["properties"])
+        self.assertEqual(sorted(without_scene["required"]), sorted(without_scene["properties"]))
 
     def test_profile_schema_matches_relationship_draft_fields(self) -> None:
         self.assertEqual(

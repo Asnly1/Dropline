@@ -113,7 +113,13 @@ RELATIONSHIP_PROFILE_RESPONSE_SCHEMA = json_schema(RelationshipProfileDraft)
 
 
 def build_stage2_response_schema(*, require_scene_card: bool) -> dict[str, Any]:
-    return json_schema(Stage2Result, optional=() if require_scene_card else ("scene_card",))
+    schema = json_schema(Stage2Result)
+    if not require_scene_card:
+        # Strict schemas (OpenAI, Codex) reject properties that are not required, so drop scene_card
+        # entirely; Stage2Result.from_dict reads a missing scene_card as None.
+        schema["required"].remove("scene_card")
+        del schema["properties"]["scene_card"]
+    return schema
 
 
 @dataclass(frozen=True, slots=True)

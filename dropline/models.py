@@ -126,12 +126,12 @@ def _load_field(hint: Any, item: Field[Any], payload: dict[str, Any]) -> Any:
     raise TypeError(f"Unsupported field type {hint!r} for '{key}'")
 
 
-def json_schema(cls: Any, *, optional: tuple[str, ...] = ()) -> dict[str, Any]:
+def json_schema(cls: Any) -> dict[str, Any]:
     hints = get_type_hints(cls)
     return {
         "type": "object",
         "additionalProperties": False,
-        "required": [item.name for item in fields(cls) if item.name not in optional],
+        "required": [item.name for item in fields(cls)],
         "properties": {item.name: _field_schema(hints[item.name], item.metadata) for item in fields(cls)},
     }
 

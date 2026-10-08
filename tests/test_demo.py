@@ -6,8 +6,10 @@ import tempfile
 import unittest
 from datetime import datetime
 from pathlib import Path
+from unittest.mock import patch
 
 from dropline.demo import _run_round, run_demo
+from dropline.letter_plan import LetterPlan
 from dropline.models import GeneratedImage, RunOutcome, Stage1Result, Stage2Result
 
 from tests.helpers import create_test_repo
@@ -71,7 +73,9 @@ class DemoTests(unittest.TestCase):
         self._tmp.cleanup()
 
     def _run(self, **kwargs) -> int:
-        return run_demo(str(self.root / "config.yaml"), output=self.output, ai_client_factory=self.ai, **kwargs)
+        # The reply round's batch id comes from a random Message-ID; pin the form so it always draws a scene image.
+        with patch("dropline.pipeline.choose_letter_plan", return_value=LetterPlan()):
+            return run_demo(str(self.root / "config.yaml"), output=self.output, ai_client_factory=self.ai, **kwargs)
 
     def _write_reply(self) -> str:
         path = self.root / "reply.txt"

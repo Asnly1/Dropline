@@ -27,6 +27,7 @@ CAST_LETTER_SEED = next(
 
 class LetterPlanTests(unittest.TestCase):
     def test_kind_shares_follow_weights(self) -> None:
+        self.assertEqual(LETTER_KIND_WEIGHTS, {"letter": 70, "note": 15, "enclosure": 8, "cast_letter": 7})
         counts = Counter(
             choose_letter_plan(rng=random.Random(f"mail-profile-test:batch-{index}"), **ELIGIBLE).kind
             for index in range(1000)
@@ -38,6 +39,10 @@ class LetterPlanTests(unittest.TestCase):
 
     def test_cast_letter_falls_back_to_letter_when_a_precondition_fails(self) -> None:
         self.assertEqual(choose_letter_plan(rng=random.Random(CAST_LETTER_SEED), **ELIGIBLE), LetterPlan("cast_letter", "甘雨"))
+        self.assertEqual(
+            choose_letter_plan(rng=random.Random(CAST_LETTER_SEED), **{**ELIGIBLE, "days_since_first_letter": 7}),
+            LetterPlan("cast_letter", "甘雨"),
+        )
         cases = {
             "reply mode": {"mode": "reply"},
             "first-run bootstrap": {"is_bootstrap": True},

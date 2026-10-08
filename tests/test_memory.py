@@ -8,6 +8,7 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 
 from dropline.documents import load_entries, load_json_file, write_json_file
+from dropline.letter_plan import LetterPlan
 from dropline.memory import MemoryManager
 from dropline.models import (
     ActiveArcUpdateSuggestion,
@@ -234,6 +235,24 @@ class MemoryManagerTests(unittest.TestCase):
             self.assertEqual(entries[0]["source_dates"], ["2026-03-31", "2026-04-01"])
             self.assertEqual(entries[0]["evidence"], ["initial evidence"])
             self.assertEqual(entries[0]["updated_at"], now.isoformat())
+
+    def test_last_letter_kind_reads_last_entry_of_latest_episode_file(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            root = Path(tmp_dir)
+            create_test_repo(root)
+            manager = MemoryManager(load_test_settings(root))
+            self.assertIsNone(manager.last_letter_kind())
+
+            def write(batch_id: str, day: int, plan: LetterPlan) -> str | None:
+                manager.write_character_side(
+                    stage2_result=self._stage2_with_arc_suggestion(action="none", content=""), batch_id=batch_id,
+                    now=datetime(2026, 4, day, 22, 0, tzinfo=ZoneInfo("America/Los_Angeles")), letter_plan=plan,
+                )
+                return manager.last_letter_kind()
+
+            self.assertEqual(write("batch-1", 1, LetterPlan("cast_letter", "甘雨")), "cast_letter")
+            self.assertEqual(write("batch-2", 2, LetterPlan("note")), "note")
+            self.assertEqual(write("batch-3", 2, LetterPlan("cast_letter", "凝光")), "cast_letter")
 
     def test_active_arc_archive_removes_match_and_none_does_not_change_entries(self) -> None:
         with tempfile.TemporaryDirectory() as tmp_dir:

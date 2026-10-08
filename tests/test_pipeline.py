@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import base64
+import random
 import io
 import sqlite3
 import tempfile
@@ -17,7 +18,7 @@ from PIL import Image
 
 from dropline.config import current_character_name
 from dropline.documents import load_entries, load_json_file, write_json_file
-from dropline.letter_plan import LetterPlan
+from dropline.letter_plan import LetterPlan, choose_letter_plan
 from dropline.memory import MemoryManager
 from dropline.memory_policy import memory_policy_text, timeline_policy_text
 from dropline.llm_contracts import STAGE1_TASK, build_stage2_task
@@ -255,6 +256,7 @@ class PipelineTests(unittest.TestCase):
         stage2_should_fail: bool = False,
         image_should_fail: bool = False,
         image_enabled: bool = True,
+        letter_plan: LetterPlan | None = LetterPlan(),
     ) -> tuple[PipelineService, StateStore, FakeOutboundClient]:
         if not image_enabled:
             config_path = root / "config.yaml"
@@ -317,6 +319,9 @@ class PipelineTests(unittest.TestCase):
                 memory_manager=memory_manager,
             ),
         )
+        if letter_plan is not None:
+            # An instance attribute, not patch().start(): other test modules call this on PipelineTests() without cleanup.
+            pipeline._choose_letter_plan = lambda context: letter_plan
         return pipeline, store, outbound_client
 
     def test_reply_run_success_persists_state_and_artifacts(self) -> None:
@@ -582,10 +587,9 @@ class PipelineTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp_dir:
             root = Path(tmp_dir)
             create_test_repo(root)
-            pipeline, _, outbound = self._build_pipeline(root)
-            with patch("dropline.pipeline.choose_letter_plan", return_value=LetterPlan("note")):
-                with patch("dropline.pipeline.now_in_timezone", return_value=self.fixed_now):
-                    outcome = pipeline.run_once()
+            pipeline, _, outbound = self._build_pipeline(root, letter_plan=LetterPlan("note"))
+            with patch("dropline.pipeline.now_in_timezone", return_value=self.fixed_now):
+                outcome = pipeline.run_once()
 
             self.assertTrue(outcome.success, outcome.message)
             self.assertFalse(outcome.image_generated)
@@ -597,7 +601,9 @@ class PipelineTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp_dir:
             root = Path(tmp_dir)
             create_test_repo(root)
-            pipeline, _, outbound = self._build_pipeline(root)
+            pipeline, _, outbound = self._build_pipeline(root, letter_plan=None)
+            cast_relations = Path(__file__).resolve().parents[1] / "profiles/characters/刻晴/prompt/cast_relations.md"
+            pipeline.settings.documents.cast_relations.write_text(cast_relations.read_text(encoding="utf-8"), encoding="utf-8")
             with patch("dropline.pipeline.choose_letter_plan", return_value=LetterPlan("cast_letter", "甘雨")):
                 with patch("dropline.pipeline.now_in_timezone", return_value=self.fixed_now):
                     outcome = pipeline.run_once()
@@ -610,23 +616,29 @@ class PipelineTests(unittest.TestCase):
             )[0]["episode"]
             self.assertEqual((episode["letter_kind"], episode["author"]), ("cast_letter", "甘雨"))
 
-            with patch("dropline.pipeline.choose_letter_plan", return_value=LetterPlan()) as chooser:
-                with patch("dropline.pipeline.now_in_timezone", return_value=self.fixed_now + timedelta(days=1)):
-                    next_outcome = pipeline.run_once(respect_cadence=False)
+            with patch("dropline.pipeline.choose_letter_plan", return_value=LetterPlan()) as chooser, \
+                    patch("dropline.pipeline.random.Random", wraps=random.Random) as seeded_rng, \
+                    patch("dropline.pipeline.now_in_timezone", return_value=self.fixed_now + timedelta(days=1)):
+                next_outcome = pipeline.run_once(respect_cadence=False)
 
             self.assertTrue(next_outcome.success, next_outcome.message)
-            self.assertEqual(chooser.call_args.kwargs["previous_kind"], "cast_letter")
+            seeded_rng.assert_called_once_with(f"mail-profile-test:{next_outcome.batch_id}")
+            plan_inputs = chooser.call_args.kwargs
+            self.assertEqual(
+                (plan_inputs["mode"], plan_inputs["previous_kind"], plan_inputs["days_since_first_letter"]),
+                ("initiative", "cast_letter", 2),
+            )
+            self.assertEqual(plan_inputs["cast_candidates"], ["凝光", "甘雨", "夜兰", "胡桃", "钟离"])
             self.assertEqual(parseaddr(outbound.sent_messages[1]["From"])[0], current_character_name(pipeline.settings))
 
     def test_recovery_restores_letter_plan_from_archived_stage2(self) -> None:
         with tempfile.TemporaryDirectory() as tmp_dir:
             root = Path(tmp_dir)
             create_test_repo(root)
-            pipeline, _, outbound = self._build_pipeline(root)
+            pipeline, _, outbound = self._build_pipeline(root, letter_plan=LetterPlan("cast_letter", "甘雨"))
             pipeline.dependencies.memory_manager = FailingCharacterMemoryManager(pipeline.settings)
-            with patch("dropline.pipeline.choose_letter_plan", return_value=LetterPlan("cast_letter", "甘雨")):
-                with patch("dropline.pipeline.now_in_timezone", return_value=self.fixed_now):
-                    first = pipeline.run_once()
+            with patch("dropline.pipeline.now_in_timezone", return_value=self.fixed_now):
+                first = pipeline.run_once()
             self.assertFalse(first.success)
 
             pipeline.dependencies.memory_manager = MemoryManager(pipeline.settings)
@@ -923,13 +935,15 @@ class PipelineTests(unittest.TestCase):
                 ),
             )
 
-            with patch("dropline.pipeline.now_in_timezone", return_value=self.fixed_now):
-                outcome = pipeline.run_once()
+            with patch("dropline.pipeline.choose_letter_plan", wraps=choose_letter_plan) as chooser:
+                with patch("dropline.pipeline.now_in_timezone", return_value=self.fixed_now):
+                    outcome = pipeline.run_once()
 
             self.assertTrue(outcome.success)
             self.assertEqual(outcome.mode, "initiative")
             self.assertEqual(inbound_client.calls, [])
             self.assertEqual(store.get_last_consumed_imap_uid(), 0)
+            self.assertIs(chooser.call_args.kwargs["is_bootstrap"], True)
             self.assertEqual(pipeline.dependencies.ai_client.stage2_payloads[0]["letter_plan"], {"kind": "letter", "author": ""})
 
     def test_non_first_run_uses_first_outbound_date_as_mail_cutoff(self) -> None:

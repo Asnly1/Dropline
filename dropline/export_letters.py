@@ -236,18 +236,23 @@ def export_letters(
                 images.append(src)
         elif outbound.image_path:
             stats["skipped"] += 1
+        letter_plan = (stage2 or {}).get("letter_plan", {})
+        author = letter_plan.get("author")
         extra = None
         if behind_the_scenes:
             stage1 = _load_json_dict(run_dir / "stage1.json") or {}
             extra = {
                 "candidate_memories": stage1.get("candidate_memories") or [],
-                "scene_card": (stage2 or {}).get("scene_card"),
+                # note and cast_letter send no image, so their scene_card was never rendered.
+                "scene_card": None
+                if letter_plan.get("kind") in {"note", "cast_letter"}
+                else (stage2 or {}).get("scene_card"),
             }
         stats["outbound"] += 1
         return Letter(
             role="character",
             date=format_date(started_at),
-            subject=outbound.subject,
+            subject=f"{author} · {outbound.subject}" if author else outbound.subject,
             body_text=body_text,
             images=tuple(images),
             behind_the_scenes=extra,

@@ -146,6 +146,18 @@ class ExportLettersTests(unittest.TestCase):
         self.assertIn("User likes rain", page)
         self.assertIn("Jade Chamber", page)
 
+    def test_cast_letter_shows_author_and_hides_unrendered_scene_card(self) -> None:
+        _write_json(self.run2 / "stage2.json", {
+            "subject": "Harbor", "body": "Harbor letter body.", "scene_card": {"location": "Unrendered pier"},
+            "letter_plan": {"kind": "cast_letter", "author": "Ganyu"},
+        })
+
+        page = self._export(behind_the_scenes=True)
+
+        self.assertIn("Ganyu · Harbor", page)
+        self.assertNotIn("Unrendered pier", page)
+        self.assertIn("Jade Chamber", page)
+
     def test_inbound_and_its_reply_share_one_round(self) -> None:
         page = self._export()
 

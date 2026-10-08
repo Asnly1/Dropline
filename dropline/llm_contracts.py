@@ -223,28 +223,3 @@ RELATIONSHIP_PROFILE_TASK = StructuredTaskSpec(
     parse_result=RelationshipProfileDraft.from_dict,
 )
 
-
-def character_profile_payload(
-    *,
-    work_title: str | None,
-    character_name: str,
-) -> dict[str, Any]:
-    return {
-        "work_title": work_title,
-        "character_name": character_name,
-    }
-
-
-def relationship_profile_payload(
-    *,
-    character_name: str,
-    character_prompt_docs: dict[str, str],
-    relationship_name: str,
-    relationship_description: str,
-) -> dict[str, Any]:
-    return {
-        "character_name": character_name,
-        "character_prompt_docs": character_prompt_docs,
-        "relationship_name": relationship_name,
-        "relationship_description": relationship_description,
-    }

@@ -6,11 +6,11 @@ from datetime import datetime
 from email import policy
 from email.parser import BytesParser
 from pathlib import Path
-from typing import Sequence
+from typing import Any, Sequence
 
 from .config import Settings, validate_live_settings
 from .documents import load_json_file, read_optional_text, read_required_text
-from .llm import AIClient, build_ai_client
+from .llm import build_ai_client
 from .mail import (
     IMAPInboundClient,
     InboundMailClient,
@@ -37,7 +37,7 @@ RECENT_SCENE_CARD_LIMIT = 7
 class PipelineDependencies:
     inbound_client: InboundMailClient
     outbound_client: OutboundMailClient
-    ai_client: AIClient
+    ai_client: Any
     state_store: StateStore
     memory_manager: MemoryManager
 

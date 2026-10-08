@@ -4,7 +4,7 @@ import base64
 import json
 import logging
 import re
-from typing import Any, Protocol
+from typing import Any
 from urllib.request import Request, urlopen
 
 from .config import Settings, current_character_name
@@ -16,8 +16,6 @@ from .llm_contracts import (
     STAGE1_TASK,
     StructuredTaskSpec,
     build_stage2_task,
-    character_profile_payload,
-    relationship_profile_payload,
 )
 from .models import (
     CharacterProfileDraft,
@@ -64,35 +62,6 @@ LANGUAGE_REPAIR_INSTRUCTIONS_ENGLISH = (
     "Do not keep source-language fragments. "
     "Do not output anything except JSON."
 )
-
-
-class AIClient(Protocol):
-    def generate_stage1(self, payload: dict[str, Any]) -> Stage1Result:
-        ...
-
-    def generate_stage2(self, payload: dict[str, Any]) -> Stage2Result:
-        ...
-
-    def generate_image(self, scene_card: SceneCard) -> GeneratedImage:
-        ...
-
-    def generate_character_profile(
-        self,
-        *,
-        work_title: str | None,
-        character_name: str,
-    ) -> CharacterProfileDraft:
-        ...
-
-    def generate_relationship_profile(
-        self,
-        *,
-        character_name: str,
-        character_prompt_docs: dict[str, str],
-        relationship_name: str,
-        relationship_description: str,
-    ) -> RelationshipProfileDraft:
-        ...
 
 
 def _image_model(settings: Settings) -> str:
@@ -386,36 +355,18 @@ class StructuredJSONClient(TextOnlyBackedClient):
     def generate_stage2(self, payload: dict[str, Any]) -> Stage2Result:
         return self._run_structured_task(build_stage2_task(self.settings), payload)
 
-    def generate_character_profile(
-        self,
-        *,
-        work_title: str | None,
-        character_name: str,
-    ) -> CharacterProfileDraft:
-        return self._run_structured_task(
-            CHARACTER_PROFILE_TASK,
-            character_profile_payload(
-                work_title=work_title,
-                character_name=character_name,
-            ),
-        )
+    def generate_character_profile(self, *, work_title: str | None, character_name: str) -> CharacterProfileDraft:
+        return self._run_structured_task(CHARACTER_PROFILE_TASK, {"work_title": work_title, "character_name": character_name})
 
-    def generate_relationship_profile(
-        self,
-        *,
-        character_name: str,
-        character_prompt_docs: dict[str, str],
-        relationship_name: str,
-        relationship_description: str,
-    ) -> RelationshipProfileDraft:
+    def generate_relationship_profile(self, *, character_name: str, character_prompt_docs: dict[str, str], relationship_name: str, relationship_description: str) -> RelationshipProfileDraft:
         return self._run_structured_task(
             RELATIONSHIP_PROFILE_TASK,
-            relationship_profile_payload(
-                character_name=character_name,
-                character_prompt_docs=character_prompt_docs,
-                relationship_name=relationship_name,
-                relationship_description=relationship_description,
-            ),
+            {
+                "character_name": character_name,
+                "character_prompt_docs": character_prompt_docs,
+                "relationship_name": relationship_name,
+                "relationship_description": relationship_description,
+            },
         )
 
     def _run_structured_task(self, task: StructuredTaskSpec, payload: dict[str, Any]) -> Any:
@@ -472,15 +423,7 @@ class StructuredJSONClient(TextOnlyBackedClient):
             )
         return repaired
 
-    def _complete_json(
-        self,
-        *,
-        model: str,
-        instructions: str,
-        payload: dict[str, Any],
-        schema_name: str,
-        schema: dict[str, Any],
-    ) -> dict[str, Any]:
+    def _complete_json(self, *, model: str, instructions: str, payload: dict[str, Any], schema_name: str, schema: dict[str, Any]) -> dict[str, Any]:
         raise NotImplementedError
 
 
@@ -583,11 +526,14 @@ def _extract_qwen_content_image_url(item: Any) -> str:
 
 
 class OpenAIBackedClient(StructuredJSONClient):
+    provider_name = "openai"
+    base_url: str | None = None
+
     def __init__(self, settings: Settings) -> None:
         from openai import OpenAI
 
         super().__init__(settings)
-        self.client = OpenAI(api_key=get_provider_api_key(settings, "openai") or None)
+        self.client = OpenAI(api_key=get_provider_api_key(settings, self.provider_name) or None, base_url=self.base_url)
 
     def generate_image(self, scene_card: SceneCard) -> GeneratedImage:
         prompt_text = _scene_card_prompt(self.settings, scene_card)
@@ -606,15 +552,7 @@ class OpenAIBackedClient(StructuredJSONClient):
             raise RuntimeError("OpenAI image generation returned no base64 payload.")
         return GeneratedImage(prompt_text=prompt_text, image_bytes=base64.b64decode(image_payload))
 
-    def _complete_json(
-        self,
-        *,
-        model: str,
-        instructions: str,
-        payload: dict[str, Any],
-        schema_name: str,
-        schema: dict[str, Any],
-    ) -> dict[str, Any]:
+    def _complete_json(self, *, model: str, instructions: str, payload: dict[str, Any], schema_name: str, schema: dict[str, Any]) -> dict[str, Any]:
         response = retry_call(
             lambda: self.client.responses.create(
                 model=model,
@@ -667,15 +605,7 @@ class GeminiBackedClient(StructuredJSONClient):
             raise RuntimeError("Gemini image generation returned no image bytes.")
         return GeneratedImage(prompt_text=prompt_text, image_bytes=image_bytes)
 
-    def _complete_json(
-        self,
-        *,
-        model: str,
-        instructions: str,
-        payload: dict[str, Any],
-        schema_name: str,
-        schema: dict[str, Any],
-    ) -> dict[str, Any]:
+    def _complete_json(self, *, model: str, instructions: str, payload: dict[str, Any], schema_name: str, schema: dict[str, Any]) -> dict[str, Any]:
         response = retry_call(
             lambda: self.client.models.generate_content(
                 model=model,
@@ -696,23 +626,14 @@ class GeminiBackedClient(StructuredJSONClient):
 
 
 class AnthropicBackedClient(StructuredJSONClient):
+    provider_label = "Anthropic"
+
     def __init__(self, settings: Settings) -> None:
         super().__init__(settings)
         anthropic_cls = _import_anthropic()
         self.client = anthropic_cls(api_key=get_provider_api_key(settings, "anthropic") or None)
 
-    def generate_image(self, scene_card: SceneCard) -> GeneratedImage:
-        raise NotImplementedError("Anthropic provider does not support image generation.")
-
-    def _complete_json(
-        self,
-        *,
-        model: str,
-        instructions: str,
-        payload: dict[str, Any],
-        schema_name: str,
-        schema: dict[str, Any],
-    ) -> dict[str, Any]:
+    def _complete_json(self, *, model: str, instructions: str, payload: dict[str, Any], schema_name: str, schema: dict[str, Any]) -> dict[str, Any]:
         response = retry_call(
             lambda: self.client.messages.create(
                 model=model,
@@ -742,29 +663,19 @@ class AnthropicBackedClient(StructuredJSONClient):
 
 class PromptedOpenAICompatibleTextClient(StructuredJSONClient):
     provider_label = "Provider"
+    provider_name = ""
     base_url = ""
 
     def __init__(self, settings: Settings) -> None:
         from openai import OpenAI
 
         super().__init__(settings)
-        self.client = OpenAI(api_key=self._api_key() or None, base_url=self.base_url)
-
-    def _api_key(self) -> str:
-        raise NotImplementedError
+        self.client = OpenAI(api_key=get_provider_api_key(settings, self.provider_name) or None, base_url=self.base_url)
 
     def _structured_json_kwargs(self) -> dict[str, Any]:
         return {}
 
-    def _complete_json(
-        self,
-        *,
-        model: str,
-        instructions: str,
-        payload: dict[str, Any],
-        schema_name: str,
-        schema: dict[str, Any],
-    ) -> dict[str, Any]:
+    def _complete_json(self, *, model: str, instructions: str, payload: dict[str, Any], schema_name: str, schema: dict[str, Any]) -> dict[str, Any]:
         response = retry_call(
             lambda: self.client.chat.completions.create(
                 model=model,
@@ -796,10 +707,8 @@ class PromptedOpenAICompatibleTextClient(StructuredJSONClient):
 
 class QwenBackedClient(PromptedOpenAICompatibleTextClient):
     provider_label = "Qwen"
+    provider_name = "qwen"
     base_url = "https://dashscope.aliyuncs.com/compatible-mode/v1"
-
-    def _api_key(self) -> str:
-        return get_provider_api_key(self.settings, "qwen")
 
     def generate_image(self, scene_card: SceneCard) -> GeneratedImage:
         dashscope = _import_dashscope()
@@ -807,7 +716,7 @@ class QwenBackedClient(PromptedOpenAICompatibleTextClient):
         prompt_text = _scene_card_prompt(self.settings, scene_card)
         response = retry_call(
             lambda: dashscope.MultiModalConversation.call(
-                api_key=get_provider_api_key(self.settings, "qwen") or None,
+                api_key=get_provider_api_key(self.settings, self.provider_name) or None,
                 model=_image_model(self.settings),
                 messages=[
                     {
@@ -841,10 +750,8 @@ class QwenBackedClient(PromptedOpenAICompatibleTextClient):
 
 class DeepSeekBackedClient(PromptedOpenAICompatibleTextClient):
     provider_label = "DeepSeek"
+    provider_name = "deepseek"
     base_url = "https://api.deepseek.com"
-
-    def _api_key(self) -> str:
-        return get_provider_api_key(self.settings, "deepseek")
 
     def _structured_json_kwargs(self) -> dict[str, Any]:
         return {"response_format": {"type": "json_object"}}
@@ -852,18 +759,14 @@ class DeepSeekBackedClient(PromptedOpenAICompatibleTextClient):
 
 class GLMBackedClient(PromptedOpenAICompatibleTextClient):
     provider_label = "GLM"
+    provider_name = "glm"
     base_url = "https://open.bigmodel.cn/api/paas/v4"
-
-    def _api_key(self) -> str:
-        return get_provider_api_key(self.settings, "glm")
 
 
 class DoubaoBackedClient(PromptedOpenAICompatibleTextClient):
     provider_label = "Doubao"
+    provider_name = "doubao"
     base_url = "https://ark.cn-beijing.volces.com/api/v3"
-
-    def _api_key(self) -> str:
-        return get_provider_api_key(self.settings, "doubao")
 
     def generate_image(self, scene_card: SceneCard) -> GeneratedImage:
         prompt_text = _scene_card_prompt(self.settings, scene_card)
@@ -889,11 +792,8 @@ class DoubaoBackedClient(PromptedOpenAICompatibleTextClient):
 
 
 class GrokBackedClient(OpenAIBackedClient):
-    def __init__(self, settings: Settings) -> None:
-        from openai import OpenAI
-
-        StructuredJSONClient.__init__(self, settings)
-        self.client = OpenAI(api_key=get_provider_api_key(settings, "grok") or None, base_url="https://api.x.ai/v1")
+    provider_name = "grok"
+    base_url = "https://api.x.ai/v1"
 
     def generate_image(self, scene_card: SceneCard) -> GeneratedImage:
         prompt_text = _scene_card_prompt(self.settings, scene_card)
@@ -913,48 +813,18 @@ class GrokBackedClient(OpenAIBackedClient):
 
 
 class RoutedAIClient:
-    def __init__(self, *, stage1_client: AIClient, stage2_client: AIClient, image_client: AIClient) -> None:
+    def __init__(self, *, stage1_client: Any, stage2_client: Any, image_client: Any) -> None:
         self.stage1_client = stage1_client
         self.stage2_client = stage2_client
         self.image_client = image_client
-
-    def generate_stage1(self, payload: dict[str, Any]) -> Stage1Result:
-        return self.stage1_client.generate_stage1(payload)
-
-    def generate_stage2(self, payload: dict[str, Any]) -> Stage2Result:
-        return self.stage2_client.generate_stage2(payload)
-
-    def generate_image(self, scene_card: SceneCard) -> GeneratedImage:
-        return self.image_client.generate_image(scene_card)
-
-    def generate_character_profile(
-        self,
-        *,
-        work_title: str | None,
-        character_name: str,
-    ) -> CharacterProfileDraft:
-        return self.stage2_client.generate_character_profile(
-            work_title=work_title,
-            character_name=character_name,
-        )
-
-    def generate_relationship_profile(
-        self,
-        *,
-        character_name: str,
-        character_prompt_docs: dict[str, str],
-        relationship_name: str,
-        relationship_description: str,
-    ) -> RelationshipProfileDraft:
-        return self.stage2_client.generate_relationship_profile(
-            character_name=character_name,
-            character_prompt_docs=character_prompt_docs,
-            relationship_name=relationship_name,
-            relationship_description=relationship_description,
-        )
+        self.generate_stage1 = stage1_client.generate_stage1
+        self.generate_stage2 = stage2_client.generate_stage2
+        self.generate_character_profile = stage2_client.generate_character_profile
+        self.generate_relationship_profile = stage2_client.generate_relationship_profile
+        self.generate_image = image_client.generate_image
 
 
-def build_ai_client(settings: Settings) -> AIClient:
+def build_ai_client(settings: Settings) -> RoutedAIClient:
     stage_bindings = [
         ("llm.stage1", settings.llm.stage1.provider, TEXT_CAPABILITY),
         ("llm.stage2", settings.llm.stage2.provider, TEXT_CAPABILITY),
@@ -965,9 +835,9 @@ def build_ai_client(settings: Settings) -> AIClient:
     for stage_name, provider, capability in stage_bindings:
         ensure_provider_support(stage_name=stage_name, provider=provider, capability=capability)
 
-    provider_clients: dict[str, AIClient] = {}
+    provider_clients: dict[str, Any] = {}
 
-    def get_client(provider: str) -> AIClient:
+    def get_client(provider: str) -> Any:
         normalized = provider.strip().lower()
         if normalized not in provider_clients:
             provider_clients[normalized] = build_provider_client(settings, normalized)
@@ -980,14 +850,13 @@ def build_ai_client(settings: Settings) -> AIClient:
     )
 
 
-def build_profile_generation_client(settings: Settings) -> AIClient:
+def build_profile_generation_client(settings: Settings) -> Any:
     ensure_provider_support(
         stage_name="llm.stage2",
         provider=settings.llm.stage2.provider,
         capability=TEXT_CAPABILITY,
     )
-    client = build_provider_client(settings, settings.llm.stage2.provider.strip().lower())
-    return RoutedAIClient(stage1_client=client, stage2_client=client, image_client=client)
+    return build_provider_client(settings, settings.llm.stage2.provider.strip().lower())
 
 
 def _extract_gemini_text(response: Any) -> str:

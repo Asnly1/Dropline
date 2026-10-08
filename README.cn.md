@@ -24,7 +24,7 @@
 - ⏰ **跨平台定时调度** — macOS `launchd` / Windows Task Scheduler 一键安装
 - 🔒 **本地存储、可审计** — 运行状态用 SQLite;长期记忆和 episode 都是纯 JSON 文件,人类可读、可手工修改
 
-> ⚠️ **隐私提示 ——「本地」指存储,不指处理。** dropline **不是**本地模型方案:每次运行都会把**来信正文、你的记忆文件、角色 prompt** 发送给你所配置的外部 LLM / 图片 provider(OpenAI、Gemini、Anthropic 等)。只有存储留在你本机,请选用你信任的 provider 来处理这些内容。
+> ⚠️ **隐私提示 ——「本地」指存储,不指处理。** dropline **不是**本地模型方案:每次运行都会把**来信正文、你的记忆文件、角色 prompt** 发送给你所配置的外部 LLM / 图片 provider(OpenAI、Gemini、Anthropic 等)。只有存储留在你本机,请选用你信任的 provider 来处理这些内容。来信中的图片(JPEG / PNG / WebP,每封最多 5 张)也会发送给支持图片输入的文本 provider;每张图片在 Stage 1 和 Stage 2 各发送一次,会增加请求费用。
 
 ---
 
@@ -342,19 +342,19 @@ schtasks /Delete /TN "dropline" /F
 
 ## 🔌 支持的 LLM Provider
 
-| Provider        | 默认文本模型                   | 默认图片模型                 |
-| --------------- | ------------------------------ | ---------------------------- |
-| OpenAI          | `gpt-5.5`                      | `gpt-image-2-2026-04-21`     |
-| Codex CLI       | `gpt-6-astra`                  | Image Gen 内置工具          |
-| Claude CLI      | `sonnet`                      | —                            |
-| Antigravity CLI | `gemini-3.8-flash-high`        | dropline 暂未启用，见下文     |
-| Gemini          | `gemini-3.1-pro-preview`       | `gemini-3-pro-image-preview` |
-| Anthropic       | `claude-opus-4-8`              | —                            |
-| Grok            | `grok-4.20-0309-non-reasoning` | `grok-imagine-image-pro`     |
-| Qwen (通义千问) | `qwen3-max-2026-01-23`         | `qwen-image-2.0-pro`         |
-| Doubao (豆包)   | `doubao-seed-2-0-pro-260215`   | `doubao-seedream-5-0-260128` |
-| DeepSeek        | `deepseek-v4-pro`              | —                            |
-| GLM (智谱)      | `GLM-5.2`                      | —                            |
+| Provider        | 默认文本模型                   | 默认图片模型                 | 图片输入 |
+| --------------- | ------------------------------ | ---------------------------- | -------- |
+| OpenAI          | `gpt-5.5`                      | `gpt-image-2-2026-04-21`     | ✓ |
+| Codex CLI       | `gpt-6-astra`                  | Image Gen 内置工具          | ✓ |
+| Claude CLI      | `sonnet`                      | —                            | — |
+| Antigravity CLI | `gemini-3.8-flash-high`        | dropline 暂未启用，见下文     | — |
+| Gemini          | `gemini-3.1-pro-preview`       | `gemini-3-pro-image-preview` | ✓ |
+| Anthropic       | `claude-opus-4-8`              | —                            | ✓ |
+| Grok            | `grok-4.20-0309-non-reasoning` | `grok-imagine-image-pro`     | ✓ |
+| Qwen (通义千问) | `qwen3-max-2026-01-23`         | `qwen-image-2.0-pro`         | — |
+| Doubao (豆包)   | `doubao-seed-2-0-pro-260215`   | `doubao-seedream-5-0-260128` | — |
+| DeepSeek        | `deepseek-v4-pro`              | —                            | — |
+| GLM (智谱)      | `GLM-5.2`                      | —                            | — |
 
 > 以上是预填默认值，不是实时模型目录。可以用下方的 `models` 和 `set-model` 命令查询并选择模型。
 

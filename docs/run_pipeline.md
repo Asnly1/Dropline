@@ -79,6 +79,7 @@ scheduler / run_once
 - 最近几天的 `episodes/user`
 - 最近几天的 `episodes/character`
 - 本批 inbound messages
+- `images`：本批来信中的图片清单（`message_id`、`index`、`filename`、`viewable`、`note`）；Stage 1 提供方支持图片输入时，`viewable` 为 true 的图片按同一顺序随请求发送
 
 ## 5. Stage 2 输入
 
@@ -91,6 +92,7 @@ scheduler / run_once
 - `days_since_last_user_letter`：今天距上一封用户来信的天数；回信模式下不计本批来信；没有来信时为 null
 - `days_since_last_character_letter`：今天距上一封已发角色信的天数；没有时为 null
 - `world_timeline`：开放事务线、90 天内完成的事务线与配角近况（由代码维护的只读视图）
+- `images`：与 Stage 1 相同的图片清单；`viewable` 按 Stage 2 提供方是否支持图片输入判定
 
 ## 6. 输出约束
 

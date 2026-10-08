@@ -24,7 +24,7 @@
 - ⏰ **Cross-platform scheduling** — one-command install for macOS `launchd` and Windows Task Scheduler.
 - 🔒 **Local, auditable storage** — run state in SQLite; long-term memory and episodes are plain JSON files you can read and hand-edit.
 
-> ⚠️ **Privacy — "local" means storage, not processing.** dropline is **not** a local-model setup. Every run sends the incoming mail body, your memory files, and the character prompts to whichever external LLM / image provider you configure (OpenAI, Gemini, Anthropic, …). Only storage stays on your machine — pick a provider you trust with that content.
+> ⚠️ **Privacy — "local" means storage, not processing.** dropline is **not** a local-model setup. Every run sends the incoming mail body, your memory files, and the character prompts to whichever external LLM / image provider you configure (OpenAI, Gemini, Anthropic, …). Only storage stays on your machine — pick a provider you trust with that content. Images in incoming mail (JPEG / PNG / WebP, up to 5 per message) are also sent to the text provider when it supports image input; each image is sent once to Stage 1 and once to Stage 2, which adds to the request cost.
 
 ---
 
@@ -343,19 +343,19 @@ schtasks /Delete /TN "dropline" /F
 
 ## 🔌 Supported LLM providers
 
-| Provider  | Default text model             | Default image model          |
-| --------- | ------------------------------ | ---------------------------- |
-| OpenAI    | `gpt-5.5`                      | `gpt-image-2-2026-04-21`     |
-| Codex CLI | `gpt-6-astra`                  | Image Gen built-in tool     |
-| Claude CLI | `sonnet`                     | —                            |
-| Antigravity CLI | `gemini-3.8-flash-high`    | Not enabled in dropline; see below |
-| Gemini    | `gemini-3.1-pro-preview`       | `gemini-3-pro-image-preview` |
-| Anthropic | `claude-opus-4-8`              | —                            |
-| Grok      | `grok-4.20-0309-non-reasoning` | `grok-imagine-image-pro`     |
-| Qwen      | `qwen3-max-2026-01-23`         | `qwen-image-2.0-pro`         |
-| Doubao    | `doubao-seed-2-0-pro-260215`   | `doubao-seedream-5-0-260128` |
-| DeepSeek  | `deepseek-v4-pro`              | —                            |
-| GLM       | `GLM-5.2`                      | —                            |
+| Provider  | Default text model             | Default image model          | Image input |
+| --------- | ------------------------------ | ---------------------------- | ----------- |
+| OpenAI    | `gpt-5.5`                      | `gpt-image-2-2026-04-21`     | ✓ |
+| Codex CLI | `gpt-6-astra`                  | Image Gen built-in tool     | ✓ |
+| Claude CLI | `sonnet`                     | —                            | — |
+| Antigravity CLI | `gemini-3.8-flash-high`    | Not enabled in dropline; see below | — |
+| Gemini    | `gemini-3.1-pro-preview`       | `gemini-3-pro-image-preview` | ✓ |
+| Anthropic | `claude-opus-4-8`              | —                            | ✓ |
+| Grok      | `grok-4.20-0309-non-reasoning` | `grok-imagine-image-pro`     | ✓ |
+| Qwen      | `qwen3-max-2026-01-23`         | `qwen-image-2.0-pro`         | — |
+| Doubao    | `doubao-seed-2-0-pro-260215`   | `doubao-seedream-5-0-260128` | — |
+| DeepSeek  | `deepseek-v4-pro`              | —                            | — |
+| GLM       | `GLM-5.2`                      | —                            | — |
 
 > These are pre-filled defaults, not a live model catalog. Use `models` and `set-model` below to discover and select models from the CLI.
 

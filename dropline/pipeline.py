@@ -11,6 +11,7 @@ from typing import Any, Sequence
 from .cadence import CadenceDecision, decide_cadence, local_date
 from .config import Settings, validate_live_settings
 from .documents import load_json_file, read_optional_text, read_required_text
+from .images import PreparedImage, prepare_image
 from .llm import build_ai_client
 from .mail import (
     IMAPInboundClient,
@@ -18,12 +19,14 @@ from .mail import (
     OutboundMailClient,
     SMTPOutboundClient,
     compose_email,
+    extract_inbound_images,
     normalize_inbound_message,
 )
 from .memory import MemoryManager
 from .models import AttachmentMeta
 from .models import ModelValidationError, NormalizedInboundMessage, RunOutcome, Stage1Result, Stage2Result
-from .models import StoredOutboundMessage
+from .models import RawInboundMessage, StoredOutboundMessage
+from .provider_registry import get_provider_spec
 from .storage import OUTBOUND_PENDING, OUTBOUND_SENT, StateStore
 from .utils import hash_text, new_run_id, now_in_timezone
 
@@ -58,6 +61,7 @@ class RunContext:
     image_path: Path | None = None
     outbound_message_id: str | None = None
     batch_now: datetime | None = None
+    inbound_images: list[PreparedImage] = field(default_factory=list)
 
 
 class PipelineService:
@@ -128,7 +132,7 @@ class PipelineService:
             return
         context.current_stage = "imap"
         self._log_step(context.run_id, 2, 8, "Pulling inbound mail.")
-        context.inbound_messages, context.highest_seen_uid = self._pull_and_store_inbound(
+        context.inbound_messages, context.highest_seen_uid, context.inbound_images = self._pull_and_store_inbound(
             run_id=context.run_id,
             now=context.now,
         )
@@ -256,13 +260,15 @@ class PipelineService:
 
     def _run_stage1(self, context: RunContext) -> Stage1Result:
         context.current_stage = "stage1"
+        images, image_entries = self._stage_images(context, "stage1")
         stage1_payload = self._build_stage1_payload(
             mode=context.mode,
             inbound_messages=context.inbound_messages,
+            images=image_entries,
             now=context.now,
         )
         self._log_step(context.run_id, 4, 8, "Calling Stage 1.")
-        stage1_result = self.dependencies.ai_client.generate_stage1(stage1_payload)
+        stage1_result = self.dependencies.ai_client.generate_stage1(stage1_payload, images=images)
         self._validate_candidate_sources(context, stage1_result)
         context.stage1_path = self.dependencies.state_store.save_stage_json(
             context.run_id,
@@ -280,14 +286,16 @@ class PipelineService:
 
     def _run_stage2(self, context: RunContext, stage1_result: Stage1Result) -> Stage2Result:
         context.current_stage = "stage2"
+        images, image_entries = self._stage_images(context, "stage2")
         stage2_payload = self._build_stage2_payload(
             mode=context.mode,
             inbound_messages=context.inbound_messages,
+            images=image_entries,
             stage1_result=stage1_result,
             now=context.now,
         )
         self._log_step(context.run_id, 5, 8, "Calling Stage 2.")
-        stage2_result = self.dependencies.ai_client.generate_stage2(stage2_payload)
+        stage2_result = self.dependencies.ai_client.generate_stage2(stage2_payload, images=images)
         context.current_stage = "validation"
         self._log_step(context.run_id, 5, 8, "Validating Stage 2 output.")
         self._validate_stage2(stage2_result)
@@ -299,6 +307,28 @@ class PipelineService:
         )
         self._log_step(context.run_id, 5, 8, "Stage 2 completed.", stage2_path=context.stage2_path.name)
         return stage2_result
+
+    def _stage_images(self, context: RunContext, stage_name: str) -> tuple[list[PreparedImage], list[dict]]:
+        """Return the images this stage's provider can view and the payload entries describing every image."""
+        provider = getattr(self.settings.llm, stage_name).provider
+        supported = get_provider_spec(provider).supports_image_input
+        viewable = [image for image in context.inbound_images if image.data]
+        if viewable and not supported:
+            LOGGER.warning(
+                "[%s] User attached %s image(s); %s provider %s cannot view them.",
+                context.run_id, len(viewable), stage_name, provider,
+            )
+        entries = [
+            {
+                "message_id": image.message_id,
+                "index": image.index,
+                "filename": image.filename,
+                "viewable": bool(image.data) and supported,
+                "note": "unsupported format" if not image.data else "" if supported else "not supported by this model",
+            }
+            for image in context.inbound_images
+        ]
+        return (viewable if supported else []), entries
 
     def _maybe_generate_image(self, context: RunContext, stage2_result: Stage2Result) -> None:
         if not self.settings.llm.image.enabled:
@@ -426,7 +456,9 @@ class PipelineService:
             suffix = " " + ", ".join(f"{key}={value}" for key, value in fields.items())
         LOGGER.info("[%s] [%s/%s] %s%s", run_id, step, total, message, suffix)
 
-    def _pull_and_store_inbound(self, *, run_id: str, now: datetime) -> tuple[list[NormalizedInboundMessage], int]:
+    def _pull_and_store_inbound(
+        self, *, run_id: str, now: datetime,
+    ) -> tuple[list[NormalizedInboundMessage], int, list[PreparedImage]]:
         since_uid = self.dependencies.state_store.get_last_seen_imap_uid()
         received_since = None
         first_outbound_sent_at = None
@@ -441,6 +473,7 @@ class PipelineService:
             received_since,
         )
         fresh_messages_by_uid: dict[int, NormalizedInboundMessage] = {}
+        raw_bytes_by_uid: dict[int, bytes] = {}
         for raw_message in raw_messages:
             normalized = normalize_inbound_message(raw_message)
             if self.settings.mail.allowlist_senders and normalized.from_email not in self.settings.mail.allowlist_senders:
@@ -464,13 +497,25 @@ class PipelineService:
                 raw_path=raw_path,
             )
             fresh_messages_by_uid[normalized.imap_uid] = normalized
+            raw_bytes_by_uid[normalized.imap_uid] = raw_message.raw_bytes
         if highest_seen_uid > 0:
             current_seen_uid = self.dependencies.state_store.get_last_seen_imap_uid()
             self.dependencies.state_store.set_last_seen_imap_uid(max(current_seen_uid, highest_seen_uid))
         stored = self.dependencies.state_store.list_unconsumed_inbound()
-        messages = [
-            fresh_messages_by_uid.get(
-                item.imap_uid,
+        messages: list[NormalizedInboundMessage] = []
+        for item in stored:
+            if item.imap_uid in fresh_messages_by_uid:
+                messages.append(fresh_messages_by_uid[item.imap_uid])
+                continue
+            # Retried messages come from the DB; reparse the archived .eml for attachments and images.
+            raw_path = Path(item.raw_path)
+            attachments: list[AttachmentMeta] = []
+            if raw_path.is_file():
+                raw_bytes_by_uid[item.imap_uid] = raw_path.read_bytes()
+                attachments = normalize_inbound_message(
+                    RawInboundMessage(item.imap_uid, raw_bytes_by_uid[item.imap_uid])
+                ).attachments
+            messages.append(
                 NormalizedInboundMessage(
                     message_id=item.message_id,
                     imap_uid=item.imap_uid,
@@ -479,13 +524,12 @@ class PipelineService:
                     received_at=item.received_at,
                     body_text=item.body_text,
                     body_html_present=False,
-                    attachments=[],
+                    attachments=attachments,
                     thread_message_id=item.thread_message_id,
-                ),
+                )
             )
-            for item in stored
-        ]
-        return self._select_next_sender_batch(run_id, messages), highest_seen_uid
+        batch = self._select_next_sender_batch(run_id, messages)
+        return batch, highest_seen_uid, _prepare_batch_images(batch, raw_bytes_by_uid)
 
     def _select_next_sender_batch(
         self,
@@ -523,6 +567,7 @@ class PipelineService:
         mode: str,
         inbound_messages: Sequence[NormalizedInboundMessage],
         now: datetime,
+        images: Sequence[dict] = (),
     ) -> dict:
         docs = self.settings.documents
         return {
@@ -543,6 +588,7 @@ class PipelineService:
                 now=now,
             ),
             "inbound_messages": [item.to_dict() for item in inbound_messages],
+            "images": list(images),
         }
 
     def _build_stage2_payload(
@@ -552,6 +598,7 @@ class PipelineService:
         inbound_messages: Sequence[NormalizedInboundMessage],
         stage1_result: Stage1Result,
         now: datetime,
+        images: Sequence[dict] = (),
     ) -> dict:
         docs = self.settings.documents
         recent_scene_cards = (
@@ -590,6 +637,7 @@ class PipelineService:
             ),
             "stage1_result": stage1_result.to_dict(),
             "inbound_messages": [item.to_dict() for item in inbound_messages],
+            "images": list(images),
             "recent_scene_cards": recent_scene_cards,
             "world_timeline": self.dependencies.memory_manager.world_timeline_view(now=now),
         }
@@ -649,6 +697,22 @@ def _classify_error(exc: Exception, *, current_stage: str) -> str:
     if "smtp" in message or "send" in message:
         return "smtp"
     return "pipeline"
+
+
+def _prepare_batch_images(
+    messages: Sequence[NormalizedInboundMessage], raw_bytes_by_uid: dict[int, bytes],
+) -> list[PreparedImage]:
+    images: list[PreparedImage] = []
+    for message in messages:
+        if message.imap_uid not in raw_bytes_by_uid:
+            continue
+        for image in extract_inbound_images(raw_bytes_by_uid[message.imap_uid]):
+            data = prepare_image(image.data) if image.viewable else b""
+            if data is None:
+                continue
+            content_type = "image/jpeg" if data else image.content_type
+            images.append(PreparedImage(message.message_id, len(images) + 1, image.filename, content_type, data))
+    return images
 
 
 def _is_at_or_before_cutoff(received_at: str, cutoff: datetime | None) -> bool:

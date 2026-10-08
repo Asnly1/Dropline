@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import base64
+import io
 import sqlite3
 import tempfile
 import unittest
@@ -10,6 +11,8 @@ from datetime import datetime
 from pathlib import Path
 from unittest.mock import patch
 from zoneinfo import ZoneInfo
+
+from PIL import Image
 
 from dropline.documents import load_entries, load_json_file, write_json_file
 from dropline.memory import MemoryManager
@@ -97,17 +100,21 @@ class FakeAIClient:
         self.image_calls = 0
         self.stage1_payloads: list[dict] = []
         self.stage2_payloads: list[dict] = []
+        self.stage1_images: list[list] = []
+        self.stage2_images: list[list] = []
 
-    def generate_stage1(self, payload: dict) -> Stage1Result:
+    def generate_stage1(self, payload: dict, images=()) -> Stage1Result:
         self.stage1_calls += 1
         self.stage1_payloads.append(payload)
+        self.stage1_images.append(list(images))
         if self.stage1_should_fail:
             raise RuntimeError("stage1 network failure")
         return self.stage1
 
-    def generate_stage2(self, payload: dict) -> Stage2Result:
+    def generate_stage2(self, payload: dict, images=()) -> Stage2Result:
         self.stage2_calls += 1
         self.stage2_payloads.append(payload)
+        self.stage2_images.append(list(images))
         if self.stage2_should_fail:
             raise RuntimeError("stage2 network failure")
         return self.stage2
@@ -174,6 +181,20 @@ Content-Type: text/plain; charset="utf-8"
 测试邮件 {uid}
 """.encode("utf-8")
     return RawInboundMessage(imap_uid=uid, raw_bytes=raw)
+
+
+def build_photo_email(uid: int = 1) -> RawInboundMessage:
+    message = EmailMessage()
+    message["From"] = "User <user@example.com>"
+    message["To"] = "keqing@example.com"
+    message["Subject"] = "photo"
+    message["Date"] = "Tue, 31 Mar 2026 21:42:10 +0800"
+    message["Message-ID"] = "<photo@example.com>"
+    message.set_content("看看今天的晚霞。")
+    photo = io.BytesIO()
+    Image.new("RGB", (300, 200), "orange").save(photo, "JPEG")
+    message.add_attachment(photo.getvalue(), maintype="image", subtype="jpeg", filename="sunset.jpg")
+    return RawInboundMessage(imap_uid=uid, raw_bytes=message.as_bytes())
 
 
 def _set_config_language(root: Path, language: str) -> None:
@@ -326,6 +347,74 @@ class PipelineTests(unittest.TestCase):
             self.assertTrue((run_dir / "stage1.json").exists())
             self.assertTrue((run_dir / "stage2.json").exists())
             self.assertTrue((run_dir / "scene.png").exists())
+
+    def test_image_capable_provider_receives_inbound_photo(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            root = Path(tmp_dir)
+            create_test_repo(root)
+            pipeline, _, _ = self._build_pipeline(root)
+            pipeline.dependencies.inbound_client = FakeInboundClient([build_photo_email()])
+            with patch("dropline.pipeline.now_in_timezone", return_value=self.fixed_now):
+                outcome = pipeline.run_once()
+
+            self.assertTrue(outcome.success)
+            ai_client = pipeline.dependencies.ai_client
+            for payloads, images in ((ai_client.stage1_payloads, ai_client.stage1_images),
+                                     (ai_client.stage2_payloads, ai_client.stage2_images)):
+                self.assertEqual(
+                    payloads[0]["images"],
+                    [{"message_id": "<photo@example.com>", "index": 1, "filename": "sunset.jpg", "viewable": True, "note": ""}],
+                )
+                self.assertEqual(len(images[0]), 1)
+                self.assertEqual(images[0][0].content_type, "image/jpeg")
+                self.assertEqual(Image.open(io.BytesIO(images[0][0].data)).size, (300, 200))
+
+    def test_text_only_provider_gets_no_images_and_logs_warning(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            root = Path(tmp_dir)
+            create_test_repo(root)
+            config_path = root / "config.yaml"
+            config_path.write_text(
+                config_path.read_text(encoding="utf-8").replace(
+                    '  stage1:\n    provider: "openai"\n  stage2:\n    provider: "openai"',
+                    '  stage1:\n    provider: "deepseek"\n  stage2:\n    provider: "deepseek"',
+                ),
+                encoding="utf-8",
+            )
+            pipeline, _, _ = self._build_pipeline(root)
+            pipeline.dependencies.inbound_client = FakeInboundClient([build_photo_email()])
+            with patch("dropline.pipeline.now_in_timezone", return_value=self.fixed_now), \
+                    self.assertLogs("dropline.pipeline", "WARNING") as logs:
+                outcome = pipeline.run_once()
+
+            self.assertTrue(outcome.success)
+            ai_client = pipeline.dependencies.ai_client
+            self.assertEqual(ai_client.stage1_images, [[]])
+            self.assertEqual(ai_client.stage2_images, [[]])
+            self.assertEqual(ai_client.stage1_payloads[0]["images"][0]["viewable"], False)
+            self.assertEqual(ai_client.stage1_payloads[0]["images"][0]["note"], "not supported by this model")
+            self.assertTrue(any("1 image(s)" in line and "deepseek" in line for line in logs.output))
+
+    def test_retry_rebuilds_images_and_attachments_from_raw_path(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            root = Path(tmp_dir)
+            create_test_repo(root)
+            pipeline, store, _ = self._build_pipeline(root, stage1_should_fail=True)
+            pipeline.dependencies.inbound_client = FakeInboundClient([build_photo_email()])
+            with patch("dropline.pipeline.now_in_timezone", return_value=self.fixed_now):
+                self.assertFalse(pipeline.run_once().success)
+            self.assertEqual(store.get_last_seen_imap_uid(), 1)
+
+            ai_client = pipeline.dependencies.ai_client
+            ai_client.stage1_should_fail = False
+            pipeline.dependencies.inbound_client = FakeInboundClient([])
+            with patch("dropline.pipeline.now_in_timezone", return_value=self.fixed_now + timedelta(minutes=5)):
+                self.assertTrue(pipeline.run_once().success)
+
+            self.assertEqual(len(ai_client.stage1_images[1]), 1)
+            self.assertTrue(ai_client.stage1_payloads[1]["images"][0]["viewable"])
+            attachments = ai_client.stage1_payloads[1]["inbound_messages"][0]["attachments"]
+            self.assertEqual([(item["filename"], item["content_type"]) for item in attachments], [("sunset.jpg", "image/jpeg")])
 
     def test_memory_policy_is_generated_in_instructions_not_loaded_from_files(self) -> None:
         with tempfile.TemporaryDirectory() as tmp_dir:

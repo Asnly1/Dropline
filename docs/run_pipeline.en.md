@@ -79,6 +79,7 @@ The cadence check and the Stage 2 gap counts use calendar dates in `project.time
 - Recent `episodes/user`
 - Recent `episodes/character`
 - This batch of inbound messages
+- `images`: the images in this batch's mail (`message_id`, `index`, `filename`, `viewable`, `note`); when the Stage 1 provider supports image input, images with `viewable` true are sent with the request in the same order
 
 ## 5. Stage 2 Input
 
@@ -91,6 +92,7 @@ The cadence check and the Stage 2 gap counts use calendar dates in `project.time
 - `days_since_last_user_letter`: days since the user's previous letter, excluding this batch in reply mode; null when there is none
 - `days_since_last_character_letter`: days since the last sent character letter; null when there is none
 - `world_timeline`: open threads, threads finished within 90 days, and supporting-cast notes (a read-only view maintained by code)
+- `images`: the same image list as Stage 1; `viewable` follows whether the Stage 2 provider supports image input
 
 ## 6. Output Constraints
 

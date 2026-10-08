@@ -52,7 +52,7 @@ class CodexCLITests(unittest.TestCase):
         create_test_repo(self.root)
         self.home = self.root / "codex-home"
         self.settings = codex_settings(load_test_settings(self.root), replace(CLI_DEFAULTS["codex_cli"], codex_home=str(self.home)))
-        self.which = patch("dropline.codex_cli.shutil.which", return_value="/usr/bin/codex")
+        self.which = patch("shutil.which", return_value="/usr/bin/codex")
         self.which.start()
         self.addCleanup(self.which.stop)
         self.client = CodexCLIClient(self.settings)
@@ -115,7 +115,7 @@ class CodexCLITests(unittest.TestCase):
 
         with patch.dict(os.environ, {"CODEX_API_KEY": "secret", "OPENAI_API_KEY": "secret", "OPENAI_BASE_URL": "https://invalid"}):
             self.client = CodexCLIClient(self.settings)
-        with patch("dropline.codex_cli.subprocess.run", side_effect=run):
+        with patch("subprocess.run", side_effect=run):
             for _ in range(2):
                 output = self.client._complete_json(model="test-model", instructions="仅执行这个任务", payload=payload,
                                                     schema_name="test", schema={"type": "object"})
@@ -133,13 +133,13 @@ class CodexCLITests(unittest.TestCase):
         for result, message in cases:
             with self.subTest(message=message):
                 kwargs = {"side_effect": result} if isinstance(result, Exception) else {"return_value": result}
-                with patch("dropline.codex_cli.subprocess.run", **kwargs), self.assertRaisesRegex(RuntimeError, message) as exc:
+                with patch("subprocess.run", **kwargs), self.assertRaisesRegex(RuntimeError, message) as exc:
                     self.complete()
                 self.assertNotIn("PRIVATE MAIL", str(exc.exception))
 
     def test_invalid_output_and_events(self) -> None:
         for output in (None, "{broken", "[]", "null"):
-            with self.subTest(output=output), patch("dropline.codex_cli.subprocess.run", side_effect=self.runner([output])):
+            with self.subTest(output=output), patch("subprocess.run", side_effect=self.runner([output])):
                 with self.assertRaisesRegex(RuntimeError, "JSON output"):
                     self.complete()
         invalid_events = (
@@ -156,19 +156,19 @@ class CodexCLITests(unittest.TestCase):
                 _completed_thread(events)
 
     def test_exec_failure_does_not_parse_or_leak_partial_output(self) -> None:
-        self.client._authenticated = True
+        self.client._checked = True
         for result in (subprocess.TimeoutExpired("codex exec", 600),
                        subprocess.CompletedProcess([], 1, EVENTS + "PRIVATE MAIL", "quota exhausted")):
             with self.subTest(result=result):
                 kwargs = {"side_effect": result} if isinstance(result, Exception) else {"return_value": result}
-                with patch("dropline.codex_cli.subprocess.run", **kwargs) as process:
+                with patch("subprocess.run", **kwargs) as process:
                     with self.assertRaises(RuntimeError) as exc:
                         self.complete()
                 self.assertEqual(process.call_args.args[0][1], "exec")
                 self.assertNotIn("PRIVATE MAIL", str(exc.exception))
 
     def test_routes_stages_and_profiles_through_same_client(self) -> None:
-        with patch("dropline.codex_cli.subprocess.run", side_effect=self.runner([
+        with patch("subprocess.run", side_effect=self.runner([
             _stage1_payload_json(), _stage2_payload_json(),
             _character_profile_payload_json(), _relationship_profile_payload_json(),
         ])) as process:
@@ -207,7 +207,7 @@ class CodexCLITests(unittest.TestCase):
             return delegate(args, **kwargs)
 
         scene = json.loads(_stage2_payload_json())["scene_card"]
-        with patch("dropline.codex_cli.subprocess.run", side_effect=run):
+        with patch("subprocess.run", side_effect=run):
             image = client.generate_image(SceneCard.from_dict(scene))
         self.assertEqual(image.image_bytes, pipeline_fixtures.PNG_BYTES)
         self.assertIn(scene["location"], image.prompt_text)
@@ -234,7 +234,7 @@ class CodexCLITests(unittest.TestCase):
                     for directory in (docs.user_profile.parent, docs.user_episode_dir, docs.character_episode_dir)
                     for path in directory.glob("*.json")}
         before = snapshot()
-        with patch("dropline.codex_cli.subprocess.run", side_effect=self.runner([None])), \
+        with patch("subprocess.run", side_effect=self.runner([None])), \
              patch("dropline.pipeline.now_in_timezone", return_value=pipeline_fixtures.PipelineTests.fixed_now):
             outcome = pipeline.run_once()
         self.assertFalse(outcome.success)

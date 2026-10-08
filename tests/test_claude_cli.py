@@ -45,7 +45,7 @@ class ClaudeCLITests(unittest.TestCase):
         self.root = Path(temp.name).resolve()
         create_test_repo(self.root)
         self.settings = claude_settings(load_test_settings(self.root), CLI_DEFAULTS["claude_cli"])
-        which = patch("dropline.claude_cli.shutil.which", return_value="/usr/bin/claude")
+        which = patch("shutil.which", return_value="/usr/bin/claude")
         which.start()
         self.addCleanup(which.stop)
         self.client = ClaudeCLIClient(self.settings)
@@ -112,7 +112,7 @@ class ClaudeCLITests(unittest.TestCase):
 
         with patch.dict(os.environ, {**dict.fromkeys(stripped, "secret"), "DROPLINE_TEST_MARKER": "preserved"}):
             self.client = ClaudeCLIClient(self.settings)
-        with patch("dropline.claude_cli.subprocess.run", side_effect=run):
+        with patch("subprocess.run", side_effect=run):
             for _ in range(2):
                 self.assertEqual(self.client._complete_json(
                     model="test-model", instructions="仅执行这个任务", payload=payload,
@@ -131,21 +131,21 @@ class ClaudeCLITests(unittest.TestCase):
         for authenticated in (False, True):
             for result, message in cases:
                 with self.subTest(authenticated=authenticated, message=message):
-                    self.client._authenticated = authenticated
+                    self.client._checked = authenticated
                     kwargs = {"side_effect": result} if isinstance(result, Exception) else {"return_value": result}
-                    with patch("dropline.claude_cli.subprocess.run", **kwargs), self.assertRaisesRegex(RuntimeError, message) as exc:
+                    with patch("subprocess.run", **kwargs), self.assertRaisesRegex(RuntimeError, message) as exc:
                         self.complete()
                     self.assertNotIn("PRIVATE MAIL", str(exc.exception))
 
     def test_requires_subscription_auth(self) -> None:
         for auth in ({}, {"loggedIn": False, "authMethod": "claude.ai"},
                      {"loggedIn": True, "authMethod": "api_key"}, {"loggedIn": "true", "authMethod": "claude.ai"}):
-            with self.subTest(auth=auth), patch("dropline.claude_cli.subprocess.run", return_value=
+            with self.subTest(auth=auth), patch("subprocess.run", return_value=
                                                subprocess.CompletedProcess([], 0, json.dumps(auth), "")) as process:
                 with self.assertRaisesRegex(RuntimeError, "requires a Claude subscription login"):
                     self.complete()
                 self.assertEqual(process.call_count, 1)
-                self.assertFalse(self.client._authenticated)
+                self.assertFalse(self.client._checked)
 
     def test_invalid_json_envelopes_and_structured_output_do_not_leak(self) -> None:
         envelopes = [
@@ -160,9 +160,9 @@ class ClaudeCLITests(unittest.TestCase):
         outputs = ["PRIVATE MAIL {broken", "[]", "null"] + [
             json.dumps({**envelope, "result": "PRIVATE MAIL"}) for envelope in envelopes
         ]
-        self.client._authenticated = True
+        self.client._checked = True
         for output in outputs:
-            with self.subTest(output=output), patch("dropline.claude_cli.subprocess.run", return_value=
+            with self.subTest(output=output), patch("subprocess.run", return_value=
                                                    subprocess.CompletedProcess([], 0, output, "PRIVATE MAIL")):
                 with self.assertRaises(RuntimeError) as exc:
                     self.complete()
@@ -173,7 +173,7 @@ class ClaudeCLITests(unittest.TestCase):
             _stage1_payload_json(), _stage2_payload_json(include_scene_card=False),
             _character_profile_payload_json(), _relationship_profile_payload_json(),
         )]
-        with patch("dropline.claude_cli.subprocess.run", side_effect=self.runner(outputs)) as process:
+        with patch("subprocess.run", side_effect=self.runner(outputs)) as process:
             client = build_ai_client(self.settings)
             self.assertIs(client.stage1_client, client.stage2_client)
             self.assertIsInstance(client.stage1_client, ClaudeCLIClient)
@@ -216,7 +216,7 @@ class ClaudeCLITests(unittest.TestCase):
                             for path in directory.glob("*.json")}
 
                 before = snapshot()
-                with patch("dropline.claude_cli.subprocess.run", side_effect=self.runner(outputs)), \
+                with patch("subprocess.run", side_effect=self.runner(outputs)), \
                      patch("dropline.pipeline.now_in_timezone", return_value=pipeline_fixtures.PipelineTests.fixed_now):
                     outcome = pipeline.run_once()
                 if failure:

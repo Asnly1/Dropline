@@ -51,7 +51,7 @@ class AntigravityCLITests(unittest.TestCase):
         self.root = Path(temp.name).resolve()
         create_test_repo(self.root)
         self.settings = antigravity_settings(load_test_settings(self.root), CLI_DEFAULTS["antigravity_cli"])
-        which = patch("dropline.antigravity_cli.shutil.which", return_value="/usr/bin/agy")
+        which = patch("shutil.which", return_value="/usr/bin/agy")
         which.start()
         self.addCleanup(which.stop)
         self.client = AntigravityCLIClient(self.settings)
@@ -126,7 +126,7 @@ class AntigravityCLITests(unittest.TestCase):
 
         with patch.dict(os.environ, {**dict.fromkeys(stripped, "secret"), "DROPLINE_TEST_MARKER": "preserved"}):
             self.client = AntigravityCLIClient(self.settings)
-        with patch("dropline.antigravity_cli.subprocess.run", side_effect=run):
+        with patch("subprocess.run", side_effect=run):
             for _ in range(2):
                 self.assertEqual(self.client._complete_json(
                     model="test-model", instructions="仅执行这个任务", payload=payload,
@@ -138,17 +138,17 @@ class AntigravityCLITests(unittest.TestCase):
 
     def test_rejects_old_or_unparseable_version_before_sending_data(self) -> None:
         for version in ("1.2.12", "1.1.99", "PRIVATE MAIL", "1.2.13-preview", ""):
-            with self.subTest(version=version), patch("dropline.antigravity_cli.subprocess.run", return_value=
+            with self.subTest(version=version), patch("subprocess.run", return_value=
                     subprocess.CompletedProcess([], 0, version, "PRIVATE MAIL")) as process:
                 with self.assertRaisesRegex(RuntimeError, "1.2.13 or newer") as exc:
                     self.complete()
                 self.assertNotIn("PRIVATE MAIL", str(exc.exception))
                 self.assertEqual(process.call_count, 1)
                 self.assertEqual(process.call_args.kwargs["input"], "")
-                self.assertFalse(self.client._version_checked)
+                self.assertFalse(self.client._checked)
 
     def test_newer_version_is_allowed_with_compatibility_warning(self) -> None:
-        with patch("dropline.antigravity_cli.subprocess.run", side_effect=[
+        with patch("subprocess.run", side_effect=[
             subprocess.CompletedProcess([], 0, "1.10.0\n", ""),
             subprocess.CompletedProcess([], 0, jsonl([result_event({"ok": True})]), ""),
         ]), self.assertLogs("dropline.antigravity_cli", level="WARNING") as logs:
@@ -164,9 +164,9 @@ class AntigravityCLITests(unittest.TestCase):
         for version_checked in (False, True):
             for result, message in cases:
                 with self.subTest(version_checked=version_checked, message=message):
-                    self.client._version_checked = version_checked
+                    self.client._checked = version_checked
                     kwargs = {"side_effect": result} if isinstance(result, Exception) else {"return_value": result}
-                    with patch("dropline.antigravity_cli.subprocess.run", **kwargs), self.assertRaisesRegex(RuntimeError, message) as exc:
+                    with patch("subprocess.run", **kwargs), self.assertRaisesRegex(RuntimeError, message) as exc:
                         self.complete()
                     self.assertNotIn("PRIVATE MAIL", str(exc.exception))
 
@@ -216,7 +216,7 @@ class AntigravityCLITests(unittest.TestCase):
                 schemas.append(json.loads(Path(args[args.index("--json-schema") + 1]).read_text(encoding="utf-8")))
             return delegate(args, **kwargs)
 
-        with patch("dropline.antigravity_cli.subprocess.run", side_effect=run) as process:
+        with patch("subprocess.run", side_effect=run) as process:
             client = build_ai_client(self.settings)
             self.assertIs(client.stage1_client, client.stage2_client)
             self.assertIsInstance(client.stage1_client, AntigravityCLIClient)
@@ -258,7 +258,7 @@ class AntigravityCLITests(unittest.TestCase):
                             for path in directory.glob("*.json")}
 
                 before = snapshot()
-                with patch("dropline.antigravity_cli.subprocess.run", side_effect=self.runner(outputs)), \
+                with patch("subprocess.run", side_effect=self.runner(outputs)), \
                      patch("dropline.pipeline.now_in_timezone", return_value=pipeline_fixtures.PipelineTests.fixed_now):
                     outcome = pipeline.run_once()
                 if failure:

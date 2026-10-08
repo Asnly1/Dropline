@@ -551,11 +551,8 @@ def _load_provider_settings_for_llm(
     return providers
 
 
-def validate_live_settings(settings: Settings) -> None:
+def _missing_llm_settings(settings: Settings) -> set[str]:
     missing_fields: set[str] = set()
-
-    if settings.active_profile is None:
-        missing_fields.add("profiles.active")
 
     def require(path: str, value: str | None) -> None:
         if not isinstance(value, str) or not value.strip() or _is_placeholder_value(value):
@@ -590,6 +587,30 @@ def validate_live_settings(settings: Settings) -> None:
         if isinstance(provider_settings, ProviderSettings):
             require_api_key(spec.name, provider_settings.api_key)
 
+    require_stage("llm.stage1", settings.llm.stage1.provider, capability=TEXT_CAPABILITY)
+    require_stage("llm.stage2", settings.llm.stage2.provider, capability=TEXT_CAPABILITY)
+    if settings.llm.image.enabled:
+        require_stage("llm.image", settings.llm.image.provider, capability=IMAGE_CAPABILITY)
+    return missing_fields
+
+
+def validate_llm_settings(settings: Settings) -> None:
+    missing_fields = _missing_llm_settings(settings)
+    if missing_fields:
+        joined = ", ".join(sorted(missing_fields))
+        raise ValueError(f"Missing required LLM settings: {joined}.")
+
+
+def validate_live_settings(settings: Settings) -> None:
+    missing_fields = _missing_llm_settings(settings)
+
+    if settings.active_profile is None:
+        missing_fields.add("profiles.active")
+
+    def require(path: str, value: str | None) -> None:
+        if not isinstance(value, str) or not value.strip() or _is_placeholder_value(value):
+            missing_fields.add(path)
+
     require("mail.primary_user_recipient", settings.mail.primary_user_recipient)
     require("mail.character_mailbox.address", settings.mail.character_mailbox.address)
     require("mail.character_mailbox.imap.host", settings.mail.character_mailbox.imap.host)
@@ -599,10 +620,6 @@ def validate_live_settings(settings: Settings) -> None:
     require("mail.character_mailbox.smtp.host", settings.mail.character_mailbox.smtp.host)
     require("mail.character_mailbox.smtp.username", settings.mail.character_mailbox.smtp.username)
     require("mail.character_mailbox.smtp.password", settings.mail.character_mailbox.smtp.password)
-    require_stage("llm.stage1", settings.llm.stage1.provider, capability=TEXT_CAPABILITY)
-    require_stage("llm.stage2", settings.llm.stage2.provider, capability=TEXT_CAPABILITY)
-    if settings.llm.image.enabled:
-        require_stage("llm.image", settings.llm.image.provider, capability=IMAGE_CAPABILITY)
 
     if missing_fields:
         joined = ", ".join(sorted(missing_fields))

@@ -37,6 +37,13 @@ from dropline.models import CandidateMemory, ModelValidationError, RelationshipP
 from tests.helpers import create_test_repo
 
 
+def _schema_nodes(schema: dict):
+    yield schema
+    for child in [*schema.get("properties", {}).values(), schema.get("items")]:
+        if child:
+            yield from _schema_nodes(child)
+
+
 class _FakeDownloadResponse:
     def __init__(self, *, headers: dict[str, str], body: bytes) -> None:
         self.headers = headers
@@ -339,6 +346,12 @@ class LLMTests(unittest.TestCase):
         candidate_schema = STAGE1_RESPONSE_SCHEMA["properties"]["candidate_memories"]["items"]
         self.assertEqual(set(candidate_schema["required"]), {field.name for field in fields(CandidateMemory)})
         self.assertEqual(set(SCENE_CARD_RESPONSE_SCHEMA["required"]), {field.name for field in fields(SceneCard)})
+        self.assertEqual(candidate_schema["properties"]["source_message_id"], {"type": "string", "minLength": 1})
+        for schema in (STAGE1_RESPONSE_SCHEMA, CHARACTER_PROFILE_RESPONSE_SCHEMA, RELATIONSHIP_PROFILE_RESPONSE_SCHEMA):
+            for node in _schema_nodes(schema):
+                self.assertNotIn("anyOf", node)
+                if node["type"] == "object":
+                    self.assertIs(node["additionalProperties"], False)
         self.assertEqual(
             set(
                 build_stage2_response_schema(require_scene_card=True)["properties"]["active_arc_update_suggestion"][
@@ -354,6 +367,7 @@ class LLMTests(unittest.TestCase):
             ("durability", "forever"),
             ("confidence", 1.5),
             ("confidence", -0.1),
+            ("confidence", True),
             ("source_message_id", ""),
             ("source_message_id", "  "),
             ("source_message_id", None),
@@ -464,6 +478,7 @@ class LLMTests(unittest.TestCase):
         self.assertIn("scene_card", with_scene["required"])
         self.assertNotIn("scene_card", without_scene["required"])
         self.assertIn("scene_card", without_scene["properties"])
+        self.assertEqual(without_scene["properties"]["scene_card"], SCENE_CARD_RESPONSE_SCHEMA)
 
     def test_profile_schema_matches_relationship_draft_fields(self) -> None:
         self.assertEqual(

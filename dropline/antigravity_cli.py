@@ -12,7 +12,7 @@ from typing import Any
 
 import yaml
 
-from .config import AntigravityCLISettings, Settings
+from .config import CLISettings, Settings
 from .llm import StructuredJSONClient
 
 
@@ -26,7 +26,7 @@ class AntigravityCLIClient(StructuredJSONClient):
     def __init__(self, settings: Settings) -> None:
         super().__init__(settings)
         config = settings.providers["antigravity_cli"]
-        if not isinstance(config, AntigravityCLISettings):
+        if not isinstance(config, CLISettings):
             raise ValueError("Invalid antigravity_cli settings.")
         self.config = config
         executable = shutil.which(config.executable)

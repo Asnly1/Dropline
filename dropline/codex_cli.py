@@ -12,7 +12,7 @@ import zlib
 from pathlib import Path
 from typing import Any
 
-from .config import CodexCLISettings, Settings
+from .config import CLISettings, Settings
 from .llm import MAX_IMAGE_BYTES, StructuredJSONClient, _scene_card_prompt
 from .models import GeneratedImage, SceneCard
 
@@ -37,7 +37,7 @@ class CodexCLIClient(StructuredJSONClient):
     def __init__(self, settings: Settings) -> None:
         super().__init__(settings)
         config = settings.providers["codex_cli"]
-        if not isinstance(config, CodexCLISettings):
+        if not isinstance(config, CLISettings):
             raise ValueError("Invalid codex_cli settings.")
         self.config = config
         executable = shutil.which(config.executable)

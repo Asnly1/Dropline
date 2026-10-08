@@ -6,10 +6,11 @@ import os
 import shutil
 import tempfile
 import unittest
+from dataclasses import replace
 from pathlib import Path
 from unittest.mock import patch
 
-from dropline.config import AntigravityCLISettings
+from dropline.config import CLI_DEFAULTS
 from dropline.llm import build_ai_client
 from tests import test_pipeline as pipeline_fixtures
 from tests.helpers import create_test_repo
@@ -32,7 +33,7 @@ class AntigravityCLILiveTests(unittest.TestCase):
             pipeline, store, outbound = pipeline_fixtures.PipelineTests()._build_pipeline(
                 root, image_enabled=False, include_scene_card=False,
             )
-            settings = antigravity_settings(pipeline.settings, AntigravityCLISettings(executable=executable))
+            settings = antigravity_settings(pipeline.settings, replace(CLI_DEFAULTS["antigravity_cli"], executable=executable))
             pipeline.settings = settings
             self.assertIsInstance(pipeline.dependencies.inbound_client, pipeline_fixtures.FakeInboundClient)
             self.assertIsInstance(outbound, pipeline_fixtures.FakeOutboundClient)

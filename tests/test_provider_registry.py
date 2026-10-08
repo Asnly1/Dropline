@@ -2,10 +2,11 @@ from __future__ import annotations
 
 import tempfile
 import unittest
+from dataclasses import replace
 from pathlib import Path
 from unittest.mock import Mock, patch
 
-from dropline.config import AntigravityCLISettings, ClaudeCLISettings, CodexCLISettings
+from dropline.config import CLI_DEFAULTS
 from dropline.provider_registry import (
     IMAGE_CAPABILITY,
     TEXT_CAPABILITY,
@@ -31,7 +32,7 @@ class ProviderRegistryTests(unittest.TestCase):
             root = Path(tmp_dir).resolve()
             create_test_repo(root)
             settings = load_test_settings(root)
-            settings.providers["claude_cli"] = ClaudeCLISettings(text_model="opus")
+            settings.providers["claude_cli"] = replace(CLI_DEFAULTS["claude_cli"], text_model="opus")
             self.assertEqual(get_provider_text_model(settings, "claude_cli"), "opus")
             with self.assertRaisesRegex(ValueError, "local login"):
                 get_provider_api_key(settings, "claude_cli")
@@ -53,7 +54,7 @@ class ProviderRegistryTests(unittest.TestCase):
             root = Path(tmp_dir).resolve()
             create_test_repo(root)
             settings = load_test_settings(root)
-            settings.providers["antigravity_cli"] = AntigravityCLISettings(text_model="custom-model")
+            settings.providers["antigravity_cli"] = replace(CLI_DEFAULTS["antigravity_cli"], text_model="custom-model")
             self.assertEqual(get_provider_text_model(settings, "antigravity_cli"), "custom-model")
             with self.assertRaisesRegex(ValueError, "local login"):
                 get_provider_api_key(settings, "antigravity_cli")
@@ -75,7 +76,7 @@ class ProviderRegistryTests(unittest.TestCase):
             root = Path(tmp_dir).resolve()
             create_test_repo(root)
             settings = load_test_settings(root)
-            settings.providers["codex_cli"] = CodexCLISettings(text_model="custom-model")
+            settings.providers["codex_cli"] = replace(CLI_DEFAULTS["codex_cli"], text_model="custom-model")
             self.assertEqual(get_provider_text_model(settings, "codex_cli"), "custom-model")
             with self.assertRaisesRegex(ValueError, "local login"):
                 get_provider_api_key(settings, "codex_cli")

@@ -10,7 +10,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from dropline.claude_cli import ClaudeCLIClient
-from dropline.config import ClaudeCLISettings
+from dropline.config import CLI_DEFAULTS
 from dropline.llm import build_ai_client
 from dropline.models import CandidateMemory
 from tests import test_pipeline as pipeline_fixtures
@@ -44,7 +44,7 @@ class ClaudeCLITests(unittest.TestCase):
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name).resolve()
         create_test_repo(self.root)
-        self.settings = claude_settings(load_test_settings(self.root), ClaudeCLISettings())
+        self.settings = claude_settings(load_test_settings(self.root), CLI_DEFAULTS["claude_cli"])
         which = patch("dropline.claude_cli.shutil.which", return_value="/usr/bin/claude")
         which.start()
         self.addCleanup(which.stop)
@@ -206,7 +206,7 @@ class ClaudeCLITests(unittest.TestCase):
                 outputs = [fake_ai.stage1.to_dict(), fake_ai.stage2.to_dict()]
                 if failure:
                     outputs[0 if failure == "stage1" else 1] = subprocess.TimeoutExpired("claude", 600)
-                pipeline.settings = claude_settings(pipeline.settings, ClaudeCLISettings())
+                pipeline.settings = claude_settings(pipeline.settings, CLI_DEFAULTS["claude_cli"])
                 pipeline.dependencies.ai_client = build_ai_client(pipeline.settings)
                 docs = pipeline.settings.documents
 

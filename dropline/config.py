@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -114,26 +114,19 @@ class ProviderSettings:
 
 
 @dataclass(frozen=True, slots=True)
-class CodexCLISettings:
-    text_model: str = "gpt-6-astra"
-    executable: str = "codex"
-    reasoning_effort: str = "high"
+class CLISettings:
+    text_model: str
+    executable: str
     timeout_seconds: int = 600
-    codex_home: str | None = None
+    reasoning_effort: str | None = None  # codex_cli only
+    codex_home: str | None = None  # codex_cli only
 
 
-@dataclass(frozen=True, slots=True)
-class ClaudeCLISettings:
-    text_model: str = "sonnet"
-    executable: str = "claude"
-    timeout_seconds: int = 600
-
-
-@dataclass(frozen=True, slots=True)
-class AntigravityCLISettings:
-    text_model: str = "gemini-3.8-flash-high"
-    executable: str = "agy"
-    timeout_seconds: int = 600
+CLI_DEFAULTS = {
+    "codex_cli": CLISettings("gpt-6-astra", "codex", reasoning_effort="high"),
+    "claude_cli": CLISettings("sonnet", "claude"),
+    "antigravity_cli": CLISettings("gemini-3.8-flash-high", "agy"),
+}
 
 
 @dataclass(frozen=True, slots=True)
@@ -167,7 +160,7 @@ class Settings:
     mail: MailConfig
     storage: StorageConfig
     llm: LLMConfig
-    providers: dict[str, ProviderSettings | CodexCLISettings | ClaudeCLISettings | AntigravityCLISettings]
+    providers: dict[str, ProviderSettings | CLISettings]
     logging: LoggingConfig
     documents: DocumentPaths
     active_profile: ActiveProfileContext | None
@@ -362,35 +355,17 @@ def _load_provider_settings(
     *,
     require_image_model: bool = False,
     require_text_model: bool = True,
-) -> ProviderSettings | CodexCLISettings | ClaudeCLISettings | AntigravityCLISettings:
-    if path in {"claude_cli", "antigravity_cli"}:
-        settings_type = ClaudeCLISettings if path == "claude_cli" else AntigravityCLISettings
-        defaults = settings_type()
-        payload = {
-            "text_model": defaults.text_model,
-            "executable": defaults.executable,
-            "timeout_seconds": defaults.timeout_seconds,
-            **payload,
-        }
-        return settings_type(
-            text_model=_require_string(payload, "text_model", f"{path}.text_model"),
-            executable=_require_string(payload, "executable", f"{path}.executable"),
-            timeout_seconds=_require_positive_int(payload, "timeout_seconds", f"{path}.timeout_seconds"),
-        )
-    if path == "codex_cli":
-        defaults = CodexCLISettings()
-        payload = {
-            "text_model": defaults.text_model,
-            "executable": defaults.executable,
-            "reasoning_effort": defaults.reasoning_effort,
-            "timeout_seconds": defaults.timeout_seconds,
-            **payload,
-        }
-        reasoning_effort = _require_string(payload, "reasoning_effort", f"{path}.reasoning_effort")
-        if reasoning_effort not in SUPPORTED_CODEX_REASONING_EFFORTS:
-            supported = ", ".join(SUPPORTED_CODEX_REASONING_EFFORTS)
-            raise ValueError(f"Invalid config for '{path}.reasoning_effort': expected one of {supported}")
-        codex_home = _optional_string(payload, "codex_home", f"{path}.codex_home")
+) -> ProviderSettings | CLISettings:
+    if path in CLI_DEFAULTS:
+        defaults = CLI_DEFAULTS[path]
+        merged = {**asdict(defaults), **payload}
+        reasoning_effort = None
+        if defaults.reasoning_effort is not None or "reasoning_effort" in payload:
+            reasoning_effort = _require_string(merged, "reasoning_effort", f"{path}.reasoning_effort")
+            if reasoning_effort not in SUPPORTED_CODEX_REASONING_EFFORTS:
+                supported = ", ".join(SUPPORTED_CODEX_REASONING_EFFORTS)
+                raise ValueError(f"Invalid config for '{path}.reasoning_effort': expected one of {supported}")
+        codex_home = _optional_string(merged, "codex_home", f"{path}.codex_home")
         if codex_home is not None:
             try:
                 absolute_home = Path(codex_home).expanduser().is_absolute()
@@ -398,11 +373,11 @@ def _load_provider_settings(
                 raise ValueError(f"Invalid path for '{path}.codex_home'") from exc
             if not absolute_home:
                 raise ValueError(f"{path}.codex_home must be an absolute path")
-        return CodexCLISettings(
-            text_model=_require_string(payload, "text_model", f"{path}.text_model"),
-            executable=_require_string(payload, "executable", f"{path}.executable"),
+        return CLISettings(
+            text_model=_require_string(merged, "text_model", f"{path}.text_model"),
+            executable=_require_string(merged, "executable", f"{path}.executable"),
+            timeout_seconds=_require_positive_int(merged, "timeout_seconds", f"{path}.timeout_seconds"),
             reasoning_effort=reasoning_effort,
-            timeout_seconds=_require_positive_int(payload, "timeout_seconds", f"{path}.timeout_seconds"),
             codex_home=codex_home,
         )
     return ProviderSettings(
@@ -515,8 +490,8 @@ def _required_provider_capabilities(llm: LLMConfig) -> dict[str, str]:
 
 def _load_provider_settings_for_llm(
     payload: dict[str, Any], llm: LLMConfig,
-) -> dict[str, ProviderSettings | CodexCLISettings | ClaudeCLISettings | AntigravityCLISettings]:
-    providers: dict[str, ProviderSettings | CodexCLISettings | ClaudeCLISettings | AntigravityCLISettings] = {}
+) -> dict[str, ProviderSettings | CLISettings]:
+    providers: dict[str, ProviderSettings | CLISettings] = {}
     for provider_name, capability in _required_provider_capabilities(llm).items():
         spec = get_provider_spec(provider_name)
         provider_payload = _require_mapping(payload, spec.name)

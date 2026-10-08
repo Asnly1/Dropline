@@ -143,7 +143,7 @@ def ensure_provider_support(*, stage_name: str, provider: str, capability: str) 
 
 def get_provider_api_key(settings: Settings, provider: str) -> str:
     spec = get_provider_spec(provider)
-    if spec.name in {"codex_cli", "claude_cli", "antigravity_cli"}:
+    if spec.name.endswith("_cli"):
         raise ValueError(f"{spec.label} uses local login instead of an API key")
     provider_settings = settings.providers[spec.name]
     return provider_settings.api_key

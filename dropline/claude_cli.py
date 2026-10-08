@@ -8,7 +8,7 @@ import tempfile
 from pathlib import Path
 from typing import Any
 
-from .config import ClaudeCLISettings, Settings
+from .config import CLISettings, Settings
 from .llm import StructuredJSONClient
 
 
@@ -18,7 +18,7 @@ class ClaudeCLIClient(StructuredJSONClient):
     def __init__(self, settings: Settings) -> None:
         super().__init__(settings)
         config = settings.providers["claude_cli"]
-        if not isinstance(config, ClaudeCLISettings):
+        if not isinstance(config, CLISettings):
             raise ValueError("Invalid claude_cli settings.")
         self.config = config
         executable = shutil.which(config.executable)

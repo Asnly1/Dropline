@@ -12,7 +12,7 @@ from unittest.mock import patch
 import yaml
 
 from dropline.antigravity_cli import AntigravityCLIClient, _structured_result
-from dropline.config import AntigravityCLISettings
+from dropline.config import CLI_DEFAULTS
 from dropline.llm import build_ai_client
 from dropline.models import CandidateMemory
 from tests import test_pipeline as pipeline_fixtures
@@ -50,7 +50,7 @@ class AntigravityCLITests(unittest.TestCase):
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name).resolve()
         create_test_repo(self.root)
-        self.settings = antigravity_settings(load_test_settings(self.root), AntigravityCLISettings())
+        self.settings = antigravity_settings(load_test_settings(self.root), CLI_DEFAULTS["antigravity_cli"])
         which = patch("dropline.antigravity_cli.shutil.which", return_value="/usr/bin/agy")
         which.start()
         self.addCleanup(which.stop)
@@ -248,7 +248,7 @@ class AntigravityCLITests(unittest.TestCase):
                 if failure in {"stage1", "stage2"}:
                     outputs[0 if failure == "stage1" else 1] = subprocess.TimeoutExpired("agy", 600)
                 outbound.should_fail = failure == "smtp"
-                pipeline.settings = antigravity_settings(pipeline.settings, AntigravityCLISettings())
+                pipeline.settings = antigravity_settings(pipeline.settings, CLI_DEFAULTS["antigravity_cli"])
                 pipeline.dependencies.ai_client = build_ai_client(pipeline.settings)
                 docs = pipeline.settings.documents
 

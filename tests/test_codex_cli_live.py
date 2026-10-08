@@ -5,10 +5,11 @@ import os
 import shutil
 import tempfile
 import unittest
+from dataclasses import replace
 from pathlib import Path
 from unittest.mock import patch
 
-from dropline.config import CodexCLISettings
+from dropline.config import CLI_DEFAULTS
 from dropline.llm import build_ai_client
 from tests import test_pipeline as pipeline_fixtures
 from tests.helpers import create_test_repo
@@ -28,8 +29,8 @@ class CodexCLILiveTests(unittest.TestCase):
             root = Path(temp)
             create_test_repo(root)
             pipeline, store, outbound = pipeline_fixtures.PipelineTests()._build_pipeline(root)
-            settings = codex_settings(pipeline.settings, CodexCLISettings(
-                executable=executable, codex_home=os.environ.get("DROPLINE_CODEX_HOME"),
+            settings = codex_settings(pipeline.settings, replace(
+                CLI_DEFAULTS["codex_cli"], executable=executable, codex_home=os.environ.get("DROPLINE_CODEX_HOME"),
             ))
             pipeline.settings = settings
             self.assertIsInstance(pipeline.dependencies.inbound_client, pipeline_fixtures.FakeInboundClient)

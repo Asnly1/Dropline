@@ -12,7 +12,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from dropline.codex_cli import CodexCLIClient, VERIFIED_CODEX_VERSION, _completed_thread, _read_generated_png
-from dropline.config import CodexCLISettings
+from dropline.config import CLI_DEFAULTS
 from dropline.llm import build_ai_client
 from dropline.models import CandidateMemory, SceneCard
 from tests import test_pipeline as pipeline_fixtures
@@ -51,7 +51,7 @@ class CodexCLITests(unittest.TestCase):
         self.root = Path(self.temp.name).resolve()
         create_test_repo(self.root)
         self.home = self.root / "codex-home"
-        self.settings = codex_settings(load_test_settings(self.root), CodexCLISettings(codex_home=str(self.home)))
+        self.settings = codex_settings(load_test_settings(self.root), replace(CLI_DEFAULTS["codex_cli"], codex_home=str(self.home)))
         self.which = patch("dropline.codex_cli.shutil.which", return_value="/usr/bin/codex")
         self.which.start()
         self.addCleanup(self.which.stop)

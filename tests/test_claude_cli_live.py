@@ -6,10 +6,11 @@ import os
 import shutil
 import tempfile
 import unittest
+from dataclasses import replace
 from pathlib import Path
 from unittest.mock import patch
 
-from dropline.config import ClaudeCLISettings
+from dropline.config import CLI_DEFAULTS
 from dropline.llm import build_ai_client
 from tests import test_pipeline as pipeline_fixtures
 from tests.helpers import create_test_repo
@@ -29,7 +30,7 @@ class ClaudeCLILiveTests(unittest.TestCase):
             root = Path(temp)
             create_test_repo(root)
             pipeline, store, outbound = pipeline_fixtures.PipelineTests()._build_pipeline(root, image_enabled=False)
-            settings = claude_settings(pipeline.settings, ClaudeCLISettings(executable=executable))
+            settings = claude_settings(pipeline.settings, replace(CLI_DEFAULTS["claude_cli"], executable=executable))
             pipeline.settings = settings
             self.assertIsInstance(pipeline.dependencies.inbound_client, pipeline_fixtures.FakeInboundClient)
             self.assertIsInstance(outbound, pipeline_fixtures.FakeOutboundClient)

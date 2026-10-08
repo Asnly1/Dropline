@@ -6,7 +6,7 @@ from pathlib import Path
 
 import yaml
 
-from dropline.config import AntigravityCLISettings, ClaudeCLISettings, CodexCLISettings, load_settings, validate_live_settings
+from dropline.config import CLI_DEFAULTS, CLISettings, load_settings, validate_live_settings
 
 from tests.helpers import create_test_repo, load_test_settings
 
@@ -30,9 +30,9 @@ class ConfigTests(unittest.TestCase):
                     for provider in ("openai", "gemini", "anthropic", "grok", "qwen", "deepseek", "glm", "doubao"):
                         del payload[provider]
                 for raw_settings, expected in (
-                    ({}, AntigravityCLISettings("gemini-3.8-flash-high", "agy", 600)),
+                    ({}, CLISettings("gemini-3.8-flash-high", "agy", 600)),
                     ({"text_model": "custom-model", "executable": "/opt/bin/agy", "timeout_seconds": 120},
-                     AntigravityCLISettings("custom-model", "/opt/bin/agy", 120)),
+                     CLISettings("custom-model", "/opt/bin/agy", 120)),
                 ):
                     payload["antigravity_cli"] = raw_settings
                     config_path.write_text(yaml.safe_dump(payload, allow_unicode=True), encoding="utf-8")
@@ -111,9 +111,9 @@ class ConfigTests(unittest.TestCase):
                     for provider in ("openai", "gemini", "anthropic", "grok", "qwen", "deepseek", "glm", "doubao"):
                         del payload[provider]
                 for raw_settings, expected in (
-                    ({}, ClaudeCLISettings("sonnet", "claude", 600)),
+                    ({}, CLISettings("sonnet", "claude", 600)),
                     ({"text_model": "opus", "executable": "/opt/bin/claude", "timeout_seconds": 120},
-                     ClaudeCLISettings("opus", "/opt/bin/claude", 120)),
+                     CLISettings("opus", "/opt/bin/claude", 120)),
                 ):
                     payload["claude_cli"] = raw_settings
                     config_path.write_text(yaml.safe_dump(payload, allow_unicode=True), encoding="utf-8")
@@ -194,7 +194,7 @@ class ConfigTests(unittest.TestCase):
 
                 settings = load_settings(config_path)
 
-                self.assertEqual(settings.providers["codex_cli"], CodexCLISettings())
+                self.assertEqual(settings.providers["codex_cli"], CLI_DEFAULTS["codex_cli"])
                 self.assertEqual(settings.providers["codex_cli"].text_model, "gpt-6-astra")
                 self.assertEqual(settings.providers["codex_cli"].executable, "codex")
                 self.assertEqual(settings.providers["codex_cli"].reasoning_effort, "high")
@@ -219,7 +219,7 @@ class ConfigTests(unittest.TestCase):
                     settings = load_settings(config_path)
                     self.assertEqual(
                         settings.providers["codex_cli"],
-                        CodexCLISettings("custom-model", "/opt/bin/codex", effort, 120, "/tmp/codex-dropline"),
+                        CLISettings("custom-model", "/opt/bin/codex", 120, effort, "/tmp/codex-dropline"),
                     )
                     validate_live_settings(settings)
 

@@ -688,6 +688,34 @@ class ConfigTests(unittest.TestCase):
                     with self.assertRaisesRegex(ValueError, "schedule.check_every_minutes"):
                         load_settings(config_path)
 
+    def test_silence_cadence_defaults_when_omitted(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            root = Path(tmp_dir)
+            create_test_repo(root)
+            settings = load_test_settings(root)
+
+        self.assertEqual(settings.schedule.silence_cadence, ((0, 1), (3, 2), (7, 3), (14, 7)))
+
+    def test_silence_cadence_rejects_invalid_tables(self) -> None:
+        cases = (
+            ([[0, 1], [7, 3], [3, 2]], "strictly increasing"),
+            ([[0, 1], [3, 2], [3, 3]], "strictly increasing"),
+            ([[1, 1], [3, 2]], "must be 0"),
+            ([[0, 1], [3, 0]], "every_n_days must be >= 1"),
+            ([[0, 1, 2]], "silence_cadence\\[0\\]"),
+            ([], "schedule.silence_cadence"),
+        )
+        for cadence, message in cases:
+            with self.subTest(cadence=cadence), tempfile.TemporaryDirectory() as tmp_dir:
+                root = Path(tmp_dir)
+                create_test_repo(root)
+                config_path = root / "config.yaml"
+                payload = yaml.safe_load(config_path.read_text(encoding="utf-8"))
+                payload["schedule"]["silence_cadence"] = cadence
+                config_path.write_text(yaml.safe_dump(payload, allow_unicode=True), encoding="utf-8")
+                with self.assertRaisesRegex(ValueError, message):
+                    load_settings(config_path)
+
 
 if __name__ == "__main__":
     unittest.main()

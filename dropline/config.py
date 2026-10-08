@@ -30,6 +30,7 @@ HHMM_PATTERN = re.compile(r"^\d{2}:\d{2}$")
 SUPPORTED_LLM_LANGUAGES = ("简体中文", "English")
 SUPPORTED_SMTP_SECURITY = ("ssl", "starttls", "none")
 SUPPORTED_CODEX_REASONING_EFFORTS = ("none", "minimal", "low", "medium", "high", "xhigh")
+DEFAULT_SILENCE_CADENCE = ((0, 1), (3, 2), (7, 3), (14, 7))
 
 
 @dataclass(frozen=True, slots=True)
@@ -45,6 +46,7 @@ class ScheduleConfig:
     window_end: str
     daily_target_pick_time: str
     check_every_minutes: int
+    silence_cadence: tuple[tuple[int, int], ...] = DEFAULT_SILENCE_CADENCE
 
 
 @dataclass(frozen=True, slots=True)
@@ -330,7 +332,33 @@ def _load_schedule_config(payload: dict[str, Any]) -> ScheduleConfig:
             "schedule.daily_target_pick_time",
         ),
         check_every_minutes=check_every_minutes,
+        silence_cadence=_load_silence_cadence(payload.get("silence_cadence")),
     )
+
+
+def _load_silence_cadence(value: Any) -> tuple[tuple[int, int], ...]:
+    if value is None:
+        return DEFAULT_SILENCE_CADENCE
+    path = "schedule.silence_cadence"
+    if not isinstance(value, list) or not value:
+        raise ValueError(f"Invalid list config for '{path}': expected [[min_silence_days, every_n_days], ...]")
+    cadence: list[tuple[int, int]] = []
+    for index, item in enumerate(value):
+        if (
+            not isinstance(item, list)
+            or len(item) != 2
+            or any(not isinstance(number, int) or isinstance(number, bool) for number in item)
+        ):
+            raise ValueError(f"Invalid entry for '{path}[{index}]': expected [min_silence_days, every_n_days]")
+        min_silence_days, every_n_days = item
+        if every_n_days < 1:
+            raise ValueError(f"Invalid entry for '{path}[{index}]': every_n_days must be >= 1")
+        if index == 0 and min_silence_days != 0:
+            raise ValueError(f"Invalid entry for '{path}[0]': min_silence_days must be 0")
+        if index > 0 and min_silence_days <= cadence[-1][0]:
+            raise ValueError(f"Invalid entry for '{path}[{index}]': min_silence_days must be strictly increasing")
+        cadence.append((min_silence_days, every_n_days))
+    return tuple(cadence)
 
 
 def _load_stage_config(payload: dict[str, Any], path: str) -> LLMStageConfig:

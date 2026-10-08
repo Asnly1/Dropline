@@ -472,3 +472,4 @@ class RunOutcome:
     message: str = ""
     outbound_message_id: str | None = None
     image_generated: bool = False
+    skipped: bool = False

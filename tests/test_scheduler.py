@@ -262,6 +262,29 @@ class SchedulerTests(unittest.TestCase):
             self.assertEqual(pipeline.run_count, 1)
             self.assertEqual(store.get_kv(SENT_TIME_KEY), now.isoformat())
 
+    def test_cadence_skipped_run_counts_as_done_for_the_day(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            root = Path(tmp_dir)
+            create_test_repo(root)
+            settings = load_test_settings(root)
+            store = StateStore(settings)
+            store.initialize()
+            now = datetime(2026, 4, 2, 22, 0, tzinfo=ZoneInfo("America/Los_Angeles"))
+            store.set_kv(SCHEDULED_FOR_DATE_KEY, now.date().isoformat())
+            store.set_kv(TARGET_PICKED_AT_KEY, now.replace(hour=0, minute=5).isoformat())
+            store.set_kv(TARGET_SEND_TIME_KEY, now.replace(hour=21, minute=15).isoformat())
+            pipeline = _FakePipeline(
+                store,
+                RunOutcome(success=True, run_id="run-skip", mode="initiative", batch_id="batch-skip", skipped=True),
+            )
+
+            run_scheduler_tick(settings, pipeline, now=now)
+            later = run_scheduler_tick(settings, pipeline, now=now + timedelta(minutes=10))
+
+            self.assertIsNone(later)
+            self.assertEqual(pipeline.run_count, 1)
+            self.assertEqual(store.get_kv(SENT_TIME_KEY), now.isoformat())
+
     def test_run_scheduler_tick_skips_after_send_time_if_already_sent(self) -> None:
         with tempfile.TemporaryDirectory() as tmp_dir:
             root = Path(tmp_dir)

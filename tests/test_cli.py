@@ -40,7 +40,13 @@ class InteractiveCLITests(unittest.TestCase):
                 "dropline.cli.run_once.run_once_command", return_value=0,
             ) as run_once:
                 cli.run_repl(input_fn=_input_sequence([f"run-once --config {argument}", "exit"]), output=io.StringIO())
-                run_once.assert_called_once_with(expected)
+                run_once.assert_called_once_with(expected, force=False)
+
+    def test_run_once_force_flag_bypasses_cadence(self) -> None:
+        with patch("dropline.cli.run_once.run_once_command", return_value=0) as run_once:
+            cli.main(["run-once", "--force"], output=io.StringIO())
+
+        run_once.assert_called_once_with("config.yaml", force=True)
 
     def test_posix_repl_keeps_shell_quoting_and_escape_rules(self) -> None:
         with patch("dropline.cli.sys.platform", "darwin"):

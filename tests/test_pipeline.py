@@ -1417,6 +1417,80 @@ class PipelineTests(unittest.TestCase):
             self.assertEqual(store.get_last_seen_imap_uid(), 20)
             self.assertEqual(len(outbound.sent_messages), 0)
 
+    def _record_consumed_user_letter(self, root: Path, store: StateStore, received_at: str) -> None:
+        store.upsert_inbound_message(
+            NormalizedInboundMessage(
+                message_id="<old-letter@example.com>", imap_uid=900, from_email="user@example.com",
+                subject="old", received_at=received_at, body_text="很久以前的信", body_html_present=False,
+                attachments=[], thread_message_id=None,
+            ),
+            raw_path=root / "old-letter.eml",
+        )
+        with sqlite3.connect(store.settings.storage.sqlite_path) as conn:
+            conn.execute("UPDATE inbound_messages SET consumed_batch_id = 'batch-old' WHERE imap_uid = 900")
+
+    def _build_silent_user_pipeline(self, root: Path, *, new_mail: bool):
+        pipeline, store, outbound = self._build_pipeline(root)
+        # 2026-03-21 in America/Los_Angeles: ten days of silence; the bootstrap letter went out yesterday.
+        self._record_consumed_user_letter(root, store, "2026-03-21T21:00:00+08:00")
+        if not new_mail:
+            pipeline.dependencies.inbound_client = FakeInboundClient([])
+        return pipeline, store, outbound
+
+    def test_silence_cadence_skips_initiative_without_side_effects(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            root = Path(tmp_dir)
+            create_test_repo(root)
+            pipeline, store, outbound = self._build_silent_user_pipeline(root, new_mail=False)
+            docs = pipeline.settings.documents
+
+            def snapshot():
+                return {
+                    str(path): path.read_bytes()
+                    for directory in (docs.user_profile.parent, docs.user_episode_dir, docs.character_episode_dir)
+                    for path in directory.glob("*.json")
+                }
+
+            before = snapshot()
+            with patch("dropline.pipeline.now_in_timezone", return_value=self.fixed_now):
+                outcome = pipeline.run_once()
+
+            self.assertTrue(outcome.success)
+            self.assertTrue(outcome.skipped)
+            self.assertEqual(outcome.mode, "initiative")
+            self.assertEqual(store.get_run(outcome.run_id).status, "skipped")
+            self.assertEqual(pipeline.dependencies.ai_client.stage1_calls, 0)
+            self.assertEqual(outbound.sent_messages, [])
+            self.assertEqual([item.message_id for item in store.list_recent_outbound_messages()], ["<bootstrap@example.com>"])
+            self.assertEqual(snapshot(), before)
+
+    def test_silence_cadence_does_not_delay_replies(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            root = Path(tmp_dir)
+            create_test_repo(root)
+            pipeline, _, outbound = self._build_silent_user_pipeline(root, new_mail=True)
+            with patch("dropline.pipeline.now_in_timezone", return_value=self.fixed_now):
+                outcome = pipeline.run_once()
+
+            self.assertTrue(outcome.success)
+            self.assertFalse(outcome.skipped)
+            self.assertEqual(outcome.mode, "reply")
+            self.assertEqual(len(outbound.sent_messages), 1)
+
+    def test_run_without_cadence_writes_initiative_despite_silence(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            root = Path(tmp_dir)
+            create_test_repo(root)
+            pipeline, store, outbound = self._build_silent_user_pipeline(root, new_mail=False)
+            with patch("dropline.pipeline.now_in_timezone", return_value=self.fixed_now):
+                outcome = pipeline.run_once(respect_cadence=False)
+
+            self.assertTrue(outcome.success)
+            self.assertFalse(outcome.skipped)
+            self.assertEqual(outcome.mode, "initiative")
+            self.assertEqual(store.get_run(outcome.run_id).status, "success")
+            self.assertEqual(len(outbound.sent_messages), 1)
+
 
 if __name__ == "__main__":
     unittest.main()

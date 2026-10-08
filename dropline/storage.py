@@ -6,7 +6,7 @@ import logging
 import os
 import shutil
 import sqlite3
-from collections.abc import Iterator
+from collections.abc import Collection, Iterator
 from contextlib import AbstractContextManager
 from dataclasses import dataclass
 from datetime import datetime
@@ -1166,6 +1166,23 @@ class StateStore:
                 yield conn
         finally:
             conn.close()
+
+    def list_inbound_received_at(self, *, exclude_message_ids: Collection[str] = ()) -> list[str]:
+        """Raw received_at values; they carry sender offsets, so callers parse them instead of comparing in SQL."""
+        with self._connect() as conn:
+            if not self._table_exists(conn, "inbound_messages"):
+                return []
+            scope = self._require_scope()
+            rows = conn.execute(
+                """
+                SELECT message_id, received_at
+                FROM inbound_messages
+                WHERE character_slug = ? AND relationship_slug = ?
+                """,
+                (scope.character_slug, scope.relationship_slug),
+            ).fetchall()
+        excluded = set(exclude_message_ids)
+        return [str(row["received_at"]) for row in rows if row["message_id"] not in excluded]
 
 
 def _parse_run_started_at(value: str, cutoff: datetime) -> datetime:

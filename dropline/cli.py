@@ -278,7 +278,7 @@ def _handle_init_state(args: argparse.Namespace) -> int:
 
 
 def _handle_run_once(args: argparse.Namespace) -> int:
-    return run_once.run_once_command(args.config)
+    return run_once.run_once_command(args.config, force=args.force)
 
 
 def _handle_scheduler_tick(args: argparse.Namespace) -> int:
@@ -672,6 +672,13 @@ COMMAND_SPECS = (
         handler=_handle_run_once,
         options=(
             CONFIG_OPTION,
+            OptionSpec(
+                ("--force",),
+                "force",
+                "Ignore the silence cadence and write an initiative letter now",
+                default=False,
+                action="store_true",
+            ),
         ),
     ),
     CommandSpec(

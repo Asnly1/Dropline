@@ -2,12 +2,13 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import date, datetime
 from email import policy
 from email.parser import BytesParser
 from pathlib import Path
 from typing import Any, Sequence
 
+from .cadence import CadenceDecision, decide_cadence, local_date
 from .config import Settings, validate_live_settings
 from .documents import load_json_file, read_optional_text, read_required_text
 from .llm import build_ai_client
@@ -23,7 +24,7 @@ from .memory import MemoryManager
 from .models import AttachmentMeta
 from .models import ModelValidationError, NormalizedInboundMessage, RunOutcome, Stage1Result, Stage2Result
 from .models import StoredOutboundMessage
-from .storage import OUTBOUND_PENDING, StateStore
+from .storage import OUTBOUND_PENDING, OUTBOUND_SENT, StateStore
 from .utils import hash_text, new_run_id, now_in_timezone
 
 
@@ -64,7 +65,7 @@ class PipelineService:
         self.settings = settings
         self.dependencies = dependencies or self._default_dependencies(settings)
 
-    def run_once(self) -> RunOutcome:
+    def run_once(self, *, respect_cadence: bool = True) -> RunOutcome:
         try:
             context = self._prepare_run()
         except Exception as exc:  # noqa: BLE001
@@ -86,6 +87,10 @@ class PipelineService:
                     return self._resume_outbound_run(context, unfinished)
                 self._pull_inbound_for_run(context)
                 self._resolve_run_mode(context)
+                if respect_cadence and context.mode == "initiative":
+                    decision = self._decide_cadence(context.now)
+                    if not decision.should_write:
+                        return self._finish_skipped_run(context, decision)
                 self._validate_inbound_batch(context)
                 existing_outbound = self.dependencies.state_store.get_outbound_message_for_batch(context.batch_id)
                 if existing_outbound is not None:
@@ -148,6 +153,61 @@ class PipelineService:
             context.run_id, context.now, context.inbound_messages,
         )
         self._log_step(context.run_id, 3, 8, "Run mode resolved.", mode=context.mode, batch_id=context.batch_id)
+
+    def _decide_cadence(self, now: datetime) -> CadenceDecision:
+        # First-run bootstrap has no character letter yet, so decide_cadence lets it write.
+        last_user_letter, last_character_letter = self._last_letter_dates()
+        first_sent_at = self.dependencies.state_store.get_first_outbound_sent_at()
+        return decide_cadence(
+            today=now.date(),
+            last_user_letter=last_user_letter,
+            first_character_letter=(
+                local_date(first_sent_at, self.settings.project.timezone) if first_sent_at else None
+            ),
+            last_character_letter=last_character_letter,
+            cadence=self.settings.schedule.silence_cadence,
+        )
+
+    def _last_letter_dates(self, *, exclude_message_ids: Sequence[str] = ()) -> tuple[date | None, date | None]:
+        timezone = self.settings.project.timezone
+        store = self.dependencies.state_store
+        user_dates = [
+            parsed
+            for parsed in (
+                local_date(value, timezone)
+                for value in store.list_inbound_received_at(exclude_message_ids=exclude_message_ids)
+            )
+            if parsed is not None
+        ]
+        # At most one pending outbound exists (unfinished runs resume first), so two rows reach the latest sent one.
+        last_sent = next(
+            (item for item in store.list_recent_outbound_messages(limit=2) if item.delivery_status == OUTBOUND_SENT),
+            None,
+        )
+        return max(user_dates, default=None), local_date(last_sent.sent_at, timezone) if last_sent else None
+
+    def _finish_skipped_run(self, context: RunContext, decision: CadenceDecision) -> RunOutcome:
+        self._log_step(
+            context.run_id,
+            3,
+            8,
+            "Initiative letter skipped by silence cadence.",
+            silence_days=decision.silence_days,
+            every_n_days=decision.every_n_days,
+            days_since_last_character_letter=decision.days_since_character_letter,
+        )
+        self.dependencies.state_store.finish_run(context.run_id, status="skipped", finished_at=context.now.isoformat())
+        return RunOutcome(
+            success=True,
+            run_id=context.run_id,
+            mode=context.mode,
+            batch_id=context.batch_id,
+            message=(
+                f"silence {decision.silence_days}d, writes every {decision.every_n_days}d, "
+                f"last character letter {decision.days_since_character_letter}d ago"
+            ),
+            skipped=True,
+        )
 
     def _resume_outbound_run(
         self,

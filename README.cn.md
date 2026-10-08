@@ -291,7 +291,10 @@ schedule:
   window_end: "23:59" # 每天最晚发送时间(设为小于 start 即跨午夜)
   daily_target_pick_time: "00:05" # 过了这个时间,dropline 才锁定当天的发送时刻
   check_every_minutes: 30 # OS 定时器多久唤起一次 scheduler-tick
+  silence_cadence: [[0, 1], [3, 2], [7, 3], [14, 7]] # [min_silence_days, every_n_days];可省略,省略时即为此默认值
 ```
+
+`silence_cadence` 在用户未来信期间降低主动信的频率。沉默天数从用户上一封来信算起;用户从未来信时从首封角色信算起。取 `min_silence_days` 不超过沉默天数的最后一项,得到 `every_n_days`;距上一封已发角色信满 `every_n_days` 天才写主动信。默认表的含义:用户 3 天内来过信时每天写,沉默 3 天起每 2 天写一封,7 天起每 3 天,14 天起每 7 天。回复新来信的时机不受影响。当天不写时,run 记为 `skipped`,调度器视当天已执行。配置要求首项为 `0`、`min_silence_days` 严格递增、`every_n_days >= 1`。天数按 `project.timezone` 下的日历日期计算,跨午夜窗口在次日凌晨发出的信计入次日。`run-once` 同样遵守节奏,`run-once --force` 跳过节奏判定。
 
 每天的实际发送时刻会在时间窗口内**随机选取**(按日期固定),角色不会每天卡在同一分钟写信。
 
@@ -566,7 +569,7 @@ python3 -m dropline
 | `delete-inbound`                            | 删除单条 inbound(`--uid`)或整箱清空(`--all`);可用 `--yes` 跳过确认         |
 | `delete-outbound`                           | 删除单条 outbound(`--message-id`)或整箱清空(`--all`);可用 `--yes` 跳过确认 |
 | `init-state`                                | 初始化当前 active session 的 memory 和 state.db                            |
-| `run-once`                                  | 立即执行一次完整 pipeline                                                  |
+| `run-once`                                  | 立即执行一次完整 pipeline;`--force` 跳过 `schedule.silence_cadence` 判定   |
 | `scheduler-tick`                            | 执行一次调度检查,到点才跑 pipeline                                         |
 | `mark-stale-runs-failed`                    | 把当前 active session 中超过指定天数仍为 running 的 run 标为 failed        |
 | `install-scheduler` / `uninstall-scheduler` | 安装 / 卸载系统定时任务                                                    |

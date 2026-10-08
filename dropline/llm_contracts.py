@@ -41,7 +41,8 @@ STAGE2_INSTRUCTIONS = (
     "actively avoid highly similar location, time, action, key object, and camera distance. "
     "Night scenes are allowed, but do not repeatedly rely on night-at-desk letter writing, paperwork sorting, or sitting under a lamp. "
     "Prefer different moments drawn from the character's own duties, work settings, and surroundings, rather than repeating the same frame. "
-    "You must output JSON."
+    "You must output JSON. "
+    "days_since_last_user_letter and days_since_last_character_letter are the gaps in days since the user's previous letter and your previous letter (null when there is none); if a gap is noticeable, for example the user has not written for more than 7 days, you may mention it naturally at most once, without blame, without urging a reply, and without referring to any system or schedule; when the gaps are short, do not mention them."
 )
 
 STAGE2_TEXT_ONLY_INSTRUCTIONS = (
@@ -50,7 +51,8 @@ STAGE2_TEXT_ONLY_INSTRUCTIONS = (
     "character_episode, and active_arc_update_suggestion. "
     "In the input, user_profile, relationship_memory, and active_arc are long-term memory: user_profile holds the user's stable facts, stable preferences, and long-term goals; relationship_memory holds the names, agreements, shared jokes, and open threads between you and the user; active_arc holds ongoing storylines that you maintain via active_arc_update_suggestion (keep, update, or archive). "
     "Image generation is currently disabled; do not output scene_card and do not design extra image descriptions. "
-    "You must output JSON."
+    "You must output JSON. "
+    "days_since_last_user_letter and days_since_last_character_letter are the gaps in days since the user's previous letter and your previous letter (null when there is none); if a gap is noticeable, for example the user has not written for more than 7 days, you may mention it naturally at most once, without blame, without urging a reply, and without referring to any system or schedule; when the gaps are short, do not mention them."
 )
 
 CHARACTER_PROFILE_INSTRUCTIONS = (

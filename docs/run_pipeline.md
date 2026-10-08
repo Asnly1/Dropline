@@ -57,6 +57,7 @@ scheduler / run_once
   -> 优先恢复未完成发件批次（不拉新信、不重新生成回复）
   -> 拉取未处理入站邮件
   -> 标准化并归档
+  -> 节奏判定：仅主动信且运行遵守节奏时（scheduler-tick 与不带 --force 的 run-once），按 schedule.silence_cadence 判断是否到期；未到期则 run 记为 skipped 并结束
   -> Stage 1：来信理解 + candidate memories
   -> 校验候选 source_message_id 属于本批来信，归档候选（不提交记忆）
   -> Stage 2：角色化回信 + character_episode（图片开启时额外产出 scene_card）
@@ -66,6 +67,8 @@ scheduler / run_once
   -> 标记 sent，按原批次时间幂等提交用户和角色记忆及 episodes
   -> SQLite 事务完成消费游标、原 run 与恢复 run
 ```
+
+节奏判定与 Stage 2 的间隔天数都按 `project.timezone` 下的日历日期计算。跨午夜窗口在次日凌晨发出的信，按发送时刻所在日期计入次日，不做特殊处理。
 
 ## 4. Stage 1 输入
 
@@ -84,6 +87,8 @@ scheduler / run_once
 - 最近几天的 `episodes/user`
 - 最近几天的 `episodes/character`
 - `stage1_result`
+- `days_since_last_user_letter`：今天距上一封用户来信的天数；回信模式下不计本批来信；没有来信时为 null
+- `days_since_last_character_letter`：今天距上一封已发角色信的天数；没有时为 null
 
 ## 6. 输出约束
 

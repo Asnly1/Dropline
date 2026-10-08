@@ -292,7 +292,10 @@ schedule:
   window_end: "23:59" # latest send time (set earlier than start to cross midnight)
   daily_target_pick_time: "00:05" # after this time, dropline locks in the day's send slot
   check_every_minutes: 30 # how often the OS timer fires scheduler-tick
+  silence_cadence: [[0, 1], [3, 2], [7, 3], [14, 7]] # [min_silence_days, every_n_days]; optional, this is the default
 ```
+
+`silence_cadence` slows down initiative letters while the user is silent. Silence is counted in days from the user's last letter, or from the first character letter if the user has never written. The entry with the largest `min_silence_days` not above that count gives `every_n_days`, and an initiative letter is written only when at least that many days have passed since the last sent character letter. With the default table the character writes daily while the user wrote within the last 3 days, every 2 days after 3 days of silence, every 3 days after 7, and weekly after 14. Replies to new mail keep the normal timing. A day without a due letter is recorded as a `skipped` run and counts as done for that day. Entries must start at `0`, increase strictly, and use `every_n_days >= 1`. Days are calendar dates in `project.timezone`, so a letter sent after midnight in a cross-midnight window counts for the next day. `run-once` follows the cadence too; `run-once --force` ignores it.
 
 Each day the actual send time is **randomized within the window** (stable per date), so the character doesn't always write at the same minute.
 
@@ -567,7 +570,7 @@ python3 -m dropline
 | `delete-inbound`                            | Delete a single inbound (`--uid`) or clear the inbox (`--all`); `--yes` skips confirmation          |
 | `delete-outbound`                           | Delete a single outbound (`--message-id`) or clear the outbox (`--all`); `--yes` skips confirmation |
 | `init-state`                                | Initialize the active session's memory and `state.db`                                               |
-| `run-once`                                  | Run one full pipeline immediately                                                                   |
+| `run-once`                                  | Run one full pipeline immediately; `--force` ignores `schedule.silence_cadence`                     |
 | `scheduler-tick`                            | One scheduling check — runs the pipeline only if it's time                                          |
 | `mark-stale-runs-failed`                    | Mark stale `running` runs as `failed` for the active session                                        |
 | `install-scheduler` / `uninstall-scheduler` | Install / uninstall the OS-level timer                                                              |

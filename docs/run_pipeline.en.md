@@ -57,6 +57,7 @@ scheduler / run_once
   -> resume any unfinished outbound batch before fetching new mail
   -> fetch unprocessed inbound mail
   -> normalize and archive
+  -> cadence check: for initiative letters in runs that follow the cadence (scheduler-tick and run-once without --force), consult schedule.silence_cadence; if no letter is due, record the run as skipped and stop
   -> Stage 1: inbound understanding + candidate memories
   -> validate candidate source_message_id and archive candidates without committing memory
   -> Stage 2: character reply + character_episode, plus scene_card when image generation is enabled
@@ -66,6 +67,8 @@ scheduler / run_once
   -> mark sent, commit user/character memory and episodes idempotently using the original batch date
   -> complete consumption and original/recovery runs in one SQLite transaction
 ```
+
+The cadence check and the Stage 2 gap counts use calendar dates in `project.timezone`. A letter sent after midnight in a cross-midnight window counts for the next day; there is no special handling.
 
 ## 4. Stage 1 Input
 
@@ -84,6 +87,8 @@ scheduler / run_once
 - Recent `episodes/user`
 - Recent `episodes/character`
 - `stage1_result`
+- `days_since_last_user_letter`: days since the user's previous letter, excluding this batch in reply mode; null when there is none
+- `days_since_last_character_letter`: days since the last sent character letter; null when there is none
 
 ## 6. Output Constraints
 

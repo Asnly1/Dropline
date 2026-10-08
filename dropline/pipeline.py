@@ -559,8 +559,15 @@ class PipelineService:
             if self.settings.llm.image.enabled
             else []
         )
+        last_user_letter, last_character_letter = self._last_letter_dates(
+            exclude_message_ids=[item.message_id for item in inbound_messages],
+        )
         return {
             "mode": mode,
+            "days_since_last_user_letter": (now.date() - last_user_letter).days if last_user_letter else None,
+            "days_since_last_character_letter": (
+                (now.date() - last_character_letter).days if last_character_letter else None
+            ),
             "generated_at": now.isoformat(),
             "docs": {
                 "persona": read_required_text(docs.persona),

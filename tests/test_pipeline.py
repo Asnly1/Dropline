@@ -1477,6 +1477,35 @@ class PipelineTests(unittest.TestCase):
             self.assertEqual(outcome.mode, "reply")
             self.assertEqual(len(outbound.sent_messages), 1)
 
+    def test_stage2_payload_reports_letter_gaps_excluding_current_batch(self) -> None:
+        for new_mail, mode in ((True, "reply"), (False, "initiative")):
+            with self.subTest(mode=mode), tempfile.TemporaryDirectory() as tmp_dir:
+                root = Path(tmp_dir)
+                create_test_repo(root)
+                pipeline, _, _ = self._build_silent_user_pipeline(root, new_mail=new_mail)
+                with patch("dropline.pipeline.now_in_timezone", return_value=self.fixed_now):
+                    outcome = pipeline.run_once(respect_cadence=False)
+
+                self.assertEqual(outcome.mode, mode)
+                payload = pipeline.dependencies.ai_client.stage2_payloads[0]
+                self.assertEqual(list(payload)[:3], ["mode", "days_since_last_user_letter", "days_since_last_character_letter"])
+                self.assertEqual(payload["days_since_last_user_letter"], 10)
+                self.assertEqual(payload["days_since_last_character_letter"], 1)
+
+    def test_stage2_payload_letter_gaps_are_null_without_history(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            root = Path(tmp_dir)
+            create_test_repo(root)
+            pipeline, _, _ = self._build_pipeline(root)
+            with sqlite3.connect(pipeline.settings.storage.sqlite_path) as conn:
+                conn.execute("DELETE FROM outbound_messages")
+            with patch("dropline.pipeline.now_in_timezone", return_value=self.fixed_now):
+                pipeline.run_once()
+
+            payload = pipeline.dependencies.ai_client.stage2_payloads[0]
+            self.assertIsNone(payload["days_since_last_user_letter"])
+            self.assertIsNone(payload["days_since_last_character_letter"])
+
     def test_run_without_cadence_writes_initiative_despite_silence(self) -> None:
         with tempfile.TemporaryDirectory() as tmp_dir:
             root = Path(tmp_dir)

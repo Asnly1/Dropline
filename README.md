@@ -205,6 +205,17 @@ When disabled, image generation is skipped entirely, Stage 2 no longer needs to 
 
 Email bodies are sent as plain text. Stage 2 emits the reply in the `body` field; Markdown is not rendered. The HTML alternative only escapes text and wraps line breaks / paragraphs.
 
+### Try it before setting up mail
+
+With the `llm` section and provider credentials in place, you can see a letter without any mailbox. The `mail` section can keep its placeholder values, and no profile needs to be selected (without one, the bundled Keqing profile matching `llm.language` is used).
+
+```bash
+python3 -m dropline demo                    # the character's first letter
+python3 -m dropline demo --reply reply.txt  # also answer it with reply.txt and get a reply
+```
+
+The demo reads no mail, sends nothing, and leaves existing sessions and `state.db` untouched; letters, images, and the archive go to `demo_output/<timestamp>/index.html`. Every round calls the real models, so `--reply` costs about twice a single run. In `reply.txt`, an optional first line `Subject: ...` sets the subject and the rest is the body.
+
 ### Create your first character + relationship
 
 ```bash
@@ -572,6 +583,7 @@ python3 -m dropline
 | `delete-outbound`                           | Delete a single outbound (`--message-id`) or clear the outbox (`--all`); `--yes` skips confirmation |
 | `init-state`                                | Initialize the active session's memory and `state.db`                                               |
 | `run-once`                                  | Run one full pipeline immediately; `--force` ignores `schedule.silence_cadence`                     |
+| `demo`                                      | Write the first letter (and, with `--reply FILE`, a reply) to `demo_output/` with in-memory mail and a throwaway session; each round calls the real models |
 | `scheduler-tick`                            | One scheduling check — runs the pipeline only if it's time                                          |
 | `mark-stale-runs-failed`                    | Mark stale `running` runs as `failed` for the active session                                        |
 | `install-scheduler` / `uninstall-scheduler` | Install / uninstall the OS-level timer                                                              |

@@ -205,6 +205,17 @@ llm:
 
 邮件正文按纯文本发送。Stage 2 使用 `body` 字段输出正文;不会渲染 Markdown。HTML alternative 只做转义、换行和段落包装。
 
+### 先不配邮箱试一下
+
+`llm` 段与模型提供方凭据配置好之后，不配邮箱也能看到一封信。`mail` 段可以保留占位值，也不需要先选择 profile（未选择时按 `llm.language` 使用仓库自带的刻晴或 Keqing profile）。
+
+```bash
+python3 -m dropline demo                    # 角色的首封信
+python3 -m dropline demo --reply reply.txt  # 再以 reply.txt 作为来信，得到角色的回信
+```
+
+demo 不读取邮箱、不发送邮件，也不修改现有会话与 `state.db`；信件、配图和归档写入 `demo_output/<时间戳>/index.html`。每一轮都调用真实模型，`--reply` 的费用约为单轮的两倍。`reply.txt` 第一行可写 `Subject: ...` 作为主题，其余内容为正文。
+
 ### 生成第一个角色 + 关系
 
 ```bash
@@ -571,6 +582,7 @@ python3 -m dropline
 | `delete-outbound`                           | 删除单条 outbound(`--message-id`)或整箱清空(`--all`);可用 `--yes` 跳过确认 |
 | `init-state`                                | 初始化当前 active session 的 memory 和 state.db                            |
 | `run-once`                                  | 立即执行一次完整 pipeline;`--force` 跳过 `schedule.silence_cadence` 判定   |
+| `demo`                                      | 用内存邮箱和临时会话把首封信（加 `--reply FILE` 时再加一封回信）写入 `demo_output/`；每一轮都调用真实模型 |
 | `scheduler-tick`                            | 执行一次调度检查,到点才跑 pipeline                                         |
 | `mark-stale-runs-failed`                    | 把当前 active session 中超过指定天数仍为 running 的 run 标为 failed        |
 | `install-scheduler` / `uninstall-scheduler` | 安装 / 卸载系统定时任务                                                    |

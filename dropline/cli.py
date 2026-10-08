@@ -281,6 +281,13 @@ def _handle_run_once(args: argparse.Namespace) -> int:
     return run_once.run_once_command(args.config, force=args.force)
 
 
+def _handle_demo(args: argparse.Namespace) -> int:
+    from . import demo
+
+    _configure_logging_from_config(args.config, require_active_profile=False)
+    return demo.run_demo(args.config, reply_path=args.reply, out_dir=args.out, output=args._output)
+
+
 def _handle_scheduler_tick(args: argparse.Namespace) -> int:
     return scheduler_tick.scheduler_tick_command(args.config)
 
@@ -679,6 +686,26 @@ COMMAND_SPECS = (
                 default=False,
                 action="store_true",
             ),
+        ),
+    ),
+    CommandSpec(
+        name="demo",
+        help=(
+            "Try the pipeline without a mailbox: write the first letter into demo_output/ using a throwaway "
+            "session. --reply FILE answers it for a second round, about twice the model cost."
+        ),
+        handler=_handle_demo,
+        options=(
+            CONFIG_OPTION,
+            OptionSpec(
+                ("--reply",),
+                "reply",
+                "Text file with your reply; an optional first line 'Subject: ...' sets its subject",
+                prompt="Reply letter file (optional; Enter to skip)",
+                prompt_if_missing=True,
+                metavar="FILE",
+            ),
+            OptionSpec(("--out",), "out", "Output directory; defaults to demo_output/<timestamp>/", metavar="DIR"),
         ),
     ),
     CommandSpec(

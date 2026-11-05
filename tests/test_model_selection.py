@@ -200,6 +200,7 @@ class ModelSelectionTests(unittest.TestCase):
 
     def test_codex_protocol_paginates_and_cleans_up_without_inference(self):
         from unittest.mock import MagicMock
+
         from dropline.model_catalog import _codex_models
         process = MagicMock()
         process.stdin = io.StringIO()

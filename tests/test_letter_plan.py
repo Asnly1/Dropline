@@ -5,8 +5,12 @@ import unittest
 from collections import Counter
 from pathlib import Path
 
-from dropline.letter_plan import LETTER_KIND_WEIGHTS, LetterPlan, choose_letter_plan, parse_cast_names
-
+from dropline.letter_plan import (
+    LETTER_KIND_WEIGHTS,
+    LetterPlan,
+    choose_letter_plan,
+    parse_cast_names,
+)
 
 ELIGIBLE = {
     "mode": "initiative",

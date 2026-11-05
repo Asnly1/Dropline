@@ -6,7 +6,6 @@ from datetime import date, timedelta
 from dropline.cadence import decide_cadence, local_date
 from dropline.config import DEFAULT_SILENCE_CADENCE
 
-
 TODAY = date(2026, 4, 20)
 
 

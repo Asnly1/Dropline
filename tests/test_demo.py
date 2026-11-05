@@ -11,9 +11,7 @@ from unittest.mock import patch
 from dropline.demo import _run_round, run_demo
 from dropline.letter_plan import LetterPlan
 from dropline.models import GeneratedImage, RunOutcome, Stage1Result, Stage2Result
-
 from tests.helpers import create_test_repo
-
 
 PNG_BYTES = base64.b64decode(
     "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Y9lJawAAAAASUVORK5CYII="

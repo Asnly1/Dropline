@@ -210,7 +210,7 @@ class ClaudeCLITests(unittest.TestCase):
                 pipeline.dependencies.ai_client = build_ai_client(pipeline.settings)
                 docs = pipeline.settings.documents
 
-                def snapshot():
+                def snapshot(docs=docs):
                     return {str(path): path.read_bytes()
                             for directory in (docs.user_profile.parent, docs.user_episode_dir, docs.character_episode_dir)
                             for path in directory.glob("*.json")}

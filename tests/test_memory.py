@@ -5,8 +5,8 @@ import tempfile
 import unittest
 from dataclasses import replace
 from datetime import datetime
-from unittest.mock import patch
 from pathlib import Path
+from unittest.mock import patch
 from zoneinfo import ZoneInfo
 
 from dropline.documents import load_entries, load_json_file, write_json_file
@@ -25,7 +25,6 @@ from dropline.models import (
     TimelineUpdateSuggestion,
     UserDigest,
 )
-
 from tests.helpers import create_test_repo, load_test_settings
 
 

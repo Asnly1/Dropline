@@ -20,7 +20,7 @@ from .documents import (
     read_optional_text,
     write_json_file,
 )
-from .letter_plan import LetterPlan
+from .letter_plan import DEFAULT_LETTER_PLAN, LetterPlan
 from .memory_policy import (
     ACTIVE_ARC_LOOKBACK_DAYS,
     ACTIVE_ARC_MIN_CONFIDENCE,
@@ -58,7 +58,6 @@ from .models import (
 )
 from .profile_manager import slugify
 from .utils import hash_text
-
 
 LOGGER = logging.getLogger(__name__)
 
@@ -193,7 +192,7 @@ class MemoryManager:
         # that actually contain the quoted evidence.
         grounded_observations = [
             observed
-            for observed, item in zip(observations, candidates)
+            for observed, item in zip(observations, candidates, strict=True)
             if evidence_is_grounded(item.evidence, [inbound_texts.get(item.source_message_id, "")])
         ]
         self._commit_episode(
@@ -210,7 +209,7 @@ class MemoryManager:
         )
 
     def write_character_side(
-        self, *, stage2_result: Stage2Result, batch_id: str, now: datetime, letter_plan: LetterPlan = LetterPlan(),
+        self, *, stage2_result: Stage2Result, batch_id: str, now: datetime, letter_plan: LetterPlan = DEFAULT_LETTER_PLAN,
     ) -> None:
         self._commit_episode(
             directory=self.settings.documents.character_episode_dir,
@@ -935,9 +934,7 @@ class MemoryManager:
             return True
         if len(normalized_left) >= SAME_MEMORY_MIN_CONTAINMENT_LENGTH and normalized_left in normalized_right:
             return True
-        if len(normalized_right) >= SAME_MEMORY_MIN_CONTAINMENT_LENGTH and normalized_right in normalized_left:
-            return True
-        return False
+        return bool(len(normalized_right) >= SAME_MEMORY_MIN_CONTAINMENT_LENGTH and normalized_right in normalized_left)
 
     def _is_conflict(self, existing_content: str, new_content: str) -> bool:
         if _has_negation(existing_content) == _has_negation(new_content):

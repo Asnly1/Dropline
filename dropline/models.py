@@ -188,7 +188,7 @@ class CandidateMemory(LLMOutput):
     source_date: str = ""
 
     @classmethod
-    def from_dict(cls, payload: Any, name: str = "candidate_memories[]") -> "CandidateMemory":
+    def from_dict(cls, payload: Any, name: str = "candidate_memories[]") -> CandidateMemory:
         memory = _load(cls, payload, name)
         if not 0 <= memory.confidence <= 1:
             raise ModelValidationError("Candidate memory confidence must be between 0 and 1")
@@ -205,7 +205,7 @@ class Stage1Result(LLMOutput):
     open_loops: list[str]
 
     @classmethod
-    def from_dict(cls, payload: Any, name: str = "stage1") -> "Stage1Result":
+    def from_dict(cls, payload: Any, name: str = "stage1") -> Stage1Result:
         return _load(cls, payload, name)
 
 
@@ -269,7 +269,7 @@ class Stage2Result(LLMOutput):
     timeline_update_suggestion: TimelineUpdateSuggestion | None = None
 
     @classmethod
-    def from_dict(cls, payload: Any, name: str = "stage2") -> "Stage2Result":
+    def from_dict(cls, payload: Any, name: str = "stage2") -> Stage2Result:
         result = _load(cls, payload, name)
         result.body = _normalize_literal_newlines(result.body)
         return result
@@ -457,7 +457,7 @@ class ManagedMemoryEntry:
     superseded_by: str = ""
 
     @classmethod
-    def from_dict(cls, payload: dict[str, Any]) -> "ManagedMemoryEntry":
+    def from_dict(cls, payload: dict[str, Any]) -> ManagedMemoryEntry:
         return cls(
             key=_expect_string(payload, "key"),
             content=_expect_string(payload, "content"),
@@ -491,7 +491,7 @@ class ConflictNote:
     occurrence_dates: list[str] = field(default_factory=list)
 
     @classmethod
-    def from_dict(cls, payload: dict[str, Any]) -> "ConflictNote":
+    def from_dict(cls, payload: dict[str, Any]) -> ConflictNote:
         return cls(
             key=_expect_string(payload, "key"),
             memory_type=_expect_string(payload, "memory_type"),

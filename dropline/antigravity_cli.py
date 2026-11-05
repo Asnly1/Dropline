@@ -12,7 +12,6 @@ import yaml
 from .cli_client import UNTRUSTED_INPUT_PREAMBLE, CLIClient
 from .images import PreparedImage
 
-
 LOGGER = logging.getLogger(__name__)
 VERIFIED_VERSION = "1.2.13"
 

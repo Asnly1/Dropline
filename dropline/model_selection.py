@@ -4,15 +4,19 @@ from __future__ import annotations
 import os
 import stat
 import tempfile
+from collections.abc import Callable
 from pathlib import Path
-from typing import Callable, TextIO
+from typing import TextIO
 
 import yaml
 
 from .config import _load_config_payload, _require_mapping, load_settings
 from .model_catalog import MODEL_ID, list_models
-from .provider_registry import PROVIDER_SPECS, ensure_provider_support, get_provider_spec
-
+from .provider_registry import (
+    PROVIDER_SPECS,
+    ensure_provider_support,
+    get_provider_spec,
+)
 
 STAGES = ("stage1", "stage2", "image")
 

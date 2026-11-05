@@ -6,8 +6,12 @@ from pathlib import Path
 
 import yaml
 
-from dropline.config import CLI_DEFAULTS, CLISettings, load_settings, validate_live_settings
-
+from dropline.config import (
+    CLI_DEFAULTS,
+    CLISettings,
+    load_settings,
+    validate_live_settings,
+)
 from tests.helpers import create_test_repo, load_test_settings
 
 

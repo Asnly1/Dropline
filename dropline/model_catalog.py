@@ -16,7 +16,6 @@ from urllib.request import Request, urlopen
 from .config import _is_placeholder_value, _load_config_payload
 from .provider_registry import ensure_provider_support, get_provider_spec
 
-
 DOC_SOURCES = {
     "glm": "https://docs.bigmodel.cn/cn/guide/start/model-overview.md",
     "doubao": "https://www.volcengine.com/docs/82379/1593703",
@@ -168,10 +167,9 @@ def _api_models(provider: str, key: str, kind: str) -> tuple[list[str], str]:
             for row in _rows(payload, "models"):
                 name = _model_id(row, "name").removeprefix("models/")
                 # Image adapter uses generateContent, not Imagen's predict endpoint.
-                if "generateContent" in row.get("supportedGenerationMethods", []):
-                    # ponytail: Gemini list lacks output modalities; keep image-name candidates until metadata is available.
-                    if ("image" in name) == (kind == "image"):
-                        models.append(name)
+                # ponytail: Gemini list lacks output modalities; keep image-name candidates until metadata is available.
+                if "generateContent" in row.get("supportedGenerationMethods", []) and ("image" in name) == (kind == "image"):
+                    models.append(name)
             next_cursor = payload.get("nextPageToken")
             if not next_cursor:
                 return models, url

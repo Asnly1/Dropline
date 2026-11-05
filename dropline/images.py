@@ -5,7 +5,6 @@ from dataclasses import dataclass
 
 from PIL import Image, ImageOps
 
-
 MAX_IMAGES_PER_MESSAGE = 5
 MAX_LONG_EDGE = 1568
 MIN_SHORT_EDGE = 128

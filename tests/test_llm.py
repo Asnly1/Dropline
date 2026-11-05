@@ -18,8 +18,8 @@ from dropline.llm import (
     AnthropicBackedClient,
     DeepSeekBackedClient,
     DoubaoBackedClient,
-    GLMBackedClient,
     GeminiBackedClient,
+    GLMBackedClient,
     GrokBackedClient,
     OpenAIBackedClient,
     QwenBackedClient,
@@ -42,9 +42,7 @@ from dropline.models import (
     Stage1Result,
     Stage2Result,
 )
-
 from tests.helpers import create_test_repo
-
 
 INBOUND_IMAGE = PreparedImage("<inbound@example.com>", 1, "cat.jpg", "image/jpeg", b"jpeg-bytes")
 INBOUND_IMAGE_BASE64 = base64.b64encode(b"jpeg-bytes").decode("ascii")

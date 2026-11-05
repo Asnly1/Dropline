@@ -1,26 +1,34 @@
 from __future__ import annotations
 
-from datetime import date
 import email
-from email import policy
-from functools import partial
-from email.message import EmailMessage
-from pathlib import Path
 import smtplib
 import ssl
 import tempfile
 import unittest
+from datetime import date
+from email import policy
+from email.message import EmailMessage
+from functools import partial
+from pathlib import Path
 from unittest.mock import patch
 
-import dropline.mail as mail_module
 import dropline.config as config_module
+import dropline.mail as mail_module
 from dropline.config import CharacterMailboxConfig, MailEndpointConfig
-from dropline.mail import IMAPInboundClient, SMTPOutboundClient, extract_inbound_images, normalize_inbound_message
+from dropline.mail import (
+    IMAPInboundClient,
+    SMTPOutboundClient,
+    extract_inbound_images,
+    normalize_inbound_message,
+)
 from dropline.models import AttachmentMeta, RawInboundMessage, Stage2Result
 from tests.helpers import create_test_repo, load_test_settings
 
+# RFC 3676 signature delimiter: the trailing space is significant. It is kept out of the fixture
+# literal so that an editor stripping trailing whitespace cannot silently change the fixture.
+SIGNATURE_DELIMITER = "-- "
 
-RAW_EMAIL = """From: User <user@example.com>
+RAW_EMAIL = f"""From: User <user@example.com>
 To: keqing@example.com
 Subject: =?utf-8?b?5LuK5aSp5pyJ54K557Sv?=
 Date: Tue, 31 Mar 2026 21:42:10 +0800
@@ -33,7 +41,7 @@ Content-Type: text/plain; charset="utf-8"
 今天写了一天作业，有点累。
 On Mon, someone wrote:
 > old quote
--- 
+{SIGNATURE_DELIMITER}
 signature
 
 --BOUNDARY
@@ -41,10 +49,10 @@ Content-Type: text/html; charset="utf-8"
 
 <p>今天写了一天作业，有点累。</p>
 --BOUNDARY--
-""".encode("utf-8")
+""".encode()
 
 
-RAW_EMAIL_UNKNOWN_CHARSET = """From: User <user@example.com>
+RAW_EMAIL_UNKNOWN_CHARSET = b"""From: User <user@example.com>
 To: keqing@example.com
 Subject: weird charset
 Message-ID: <weird-charset@example.com>
@@ -55,7 +63,7 @@ Content-Type: text/plain; charset="x-user-defined"
 
 hello world
 --BOUNDARY--
-""".encode("utf-8")
+"""
 
 
 QQ_MAIL_REPLY = """From: =?utf-8?b?55So5oi3?= <user@example.com>
@@ -763,7 +771,7 @@ Message-ID: <bad-date@example.com>
 Content-Type: text/plain; charset="utf-8"
 
 今天写了一天作业。
-""".encode("utf-8")
+""".encode()
 
         normalized = normalize_inbound_message(RawInboundMessage(imap_uid=2, raw_bytes=raw_email))
 

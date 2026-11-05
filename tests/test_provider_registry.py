@@ -18,7 +18,6 @@ from dropline.provider_registry import (
     get_provider_spec,
     get_provider_text_model,
 )
-
 from tests.helpers import create_test_repo, load_test_settings
 
 

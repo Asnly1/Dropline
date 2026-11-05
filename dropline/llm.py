@@ -37,7 +37,6 @@ from .provider_registry import (
 )
 from .utils import retry_call
 
-
 LOGGER = logging.getLogger(__name__)
 
 
@@ -207,7 +206,7 @@ def _restore_verbatim_fields(original: dict[str, Any], repaired: dict[str, Any])
             len(target),
         )
         return repaired
-    for original_item, repaired_item in zip(source, target):
+    for original_item, repaired_item in zip(source, target, strict=True):
         if not isinstance(original_item, dict) or not isinstance(repaired_item, dict):
             continue
         for key in VERBATIM_FIELD_NAMES:

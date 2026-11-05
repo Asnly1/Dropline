@@ -1,35 +1,52 @@
 from __future__ import annotations
 
 import base64
-import random
 import io
+import random
 import sqlite3
 import tempfile
 import unittest
-from datetime import timedelta
+from datetime import datetime, timedelta
 from email.message import EmailMessage
 from email.utils import parseaddr
-from datetime import datetime
 from pathlib import Path
 from unittest.mock import patch
 from zoneinfo import ZoneInfo
 
 from PIL import Image
 
-from dropline.alerts import ALERT_KIND_FAILURES, ALERT_KIND_QUARANTINE, last_alert_at_key
+from dropline.alerts import (
+    ALERT_KIND_FAILURES,
+    ALERT_KIND_QUARANTINE,
+    last_alert_at_key,
+)
 from dropline.config import current_character_name
 from dropline.documents import load_entries, load_json_file, write_json_file
-from dropline.letter_plan import LetterPlan, choose_letter_plan
+from dropline.letter_plan import DEFAULT_LETTER_PLAN, LetterPlan, choose_letter_plan
+from dropline.llm_contracts import STAGE1_TASK, build_stage2_task
 from dropline.mail import compose_email
 from dropline.memory import MemoryManager
 from dropline.memory_policy import memory_policy_text, timeline_policy_text
-from dropline.llm_contracts import STAGE1_TASK, build_stage2_task
-from dropline.models import CandidateMemory, GeneratedImage, ModelValidationError, NormalizedInboundMessage, RawInboundMessage, Stage1Result, Stage2Result, TimelineAdvance, TimelineUpdateSuggestion
-from dropline.pipeline import LOCK_ERROR_STAGE, PipelineDependencies, PipelineService, RunContext, _prepare_batch_images
+from dropline.models import (
+    CandidateMemory,
+    GeneratedImage,
+    ModelValidationError,
+    NormalizedInboundMessage,
+    RawInboundMessage,
+    Stage1Result,
+    Stage2Result,
+    TimelineAdvance,
+    TimelineUpdateSuggestion,
+)
+from dropline.pipeline import (
+    LOCK_ERROR_STAGE,
+    PipelineDependencies,
+    PipelineService,
+    RunContext,
+    _prepare_batch_images,
+)
 from dropline.storage import RUNS_TODAY_KEY, StateStore
-
 from tests.helpers import create_test_repo, load_test_settings, mark_consumed
-
 
 FAILURES_ALERT_KEY = last_alert_at_key(ALERT_KIND_FAILURES)
 QUARANTINE_ALERT_KEY = last_alert_at_key(ALERT_KIND_QUARANTINE)
@@ -138,7 +155,7 @@ class FakeAIClient:
 
 class FailingCharacterMemoryManager(MemoryManager):
     def write_character_side(
-        self, *, stage2_result: Stage2Result, batch_id: str, now: datetime, letter_plan: LetterPlan = LetterPlan(),
+        self, *, stage2_result: Stage2Result, batch_id: str, now: datetime, letter_plan: LetterPlan = DEFAULT_LETTER_PLAN,
     ) -> None:
         raise RuntimeError("character memory write failed")
 
@@ -184,7 +201,7 @@ Content-Type: text/plain; charset="utf-8"
 
 今天写了一天作业，有点累。
 请记住我喜欢夜跑。
-""".encode("utf-8")
+""".encode()
 
 
 def build_raw_email(
@@ -203,7 +220,7 @@ Date: {date_header}
 {message_id_header}Content-Type: text/plain; charset="utf-8"
 
 {body if body is not None else f"测试邮件 {uid}"}
-""".encode("utf-8")
+""".encode()
     return RawInboundMessage(imap_uid=uid, raw_bytes=raw)
 
 
@@ -325,7 +342,7 @@ class PipelineTests(unittest.TestCase):
         stage2_should_fail: bool = False,
         image_should_fail: bool = False,
         image_enabled: bool = True,
-        letter_plan: LetterPlan | None = LetterPlan(),
+        letter_plan: LetterPlan | None = DEFAULT_LETTER_PLAN,
     ) -> tuple[PipelineService, StateStore, FakeOutboundClient]:
         if not image_enabled:
             config_path = root / "config.yaml"
@@ -1923,7 +1940,7 @@ class PipelineTests(unittest.TestCase):
                     source_date="2026-03-31",
                 )]
                 docs = pipeline.settings.documents
-                def snapshot():
+                def snapshot(docs=docs):
                     return {
                         str(path): path.read_bytes()
                         for directory in (docs.user_profile.parent, docs.user_episode_dir, docs.character_episode_dir)
@@ -1986,7 +2003,7 @@ class PipelineTests(unittest.TestCase):
                 target = outbound if point == "smtp" else store
                 method = {"pending": "record_pending_outbound_message", "smtp": "send", "sent": "mark_outbound_message_sent"}[point]
                 original = getattr(target, method)
-                def interrupted(*args, **kwargs):
+                def interrupted(*args, original=original, **kwargs):
                     original(*args, **kwargs)
                     raise KeyboardInterrupt("simulated process termination")
                 with patch.object(target, method, side_effect=interrupted):
@@ -2050,7 +2067,7 @@ class PipelineTests(unittest.TestCase):
             with self.subTest(point=point), tempfile.TemporaryDirectory() as tmp_dir:
                 pipeline, store, outbound = build(Path(tmp_dir))
                 if point == "memory":
-                    def interrupted_write(path, payload):
+                    def interrupted_write(path, payload, pipeline=pipeline):
                         write_json_file(path, payload)
                         if path == pipeline.settings.documents.user_profile:
                             raise KeyboardInterrupt("stopped after one memory file")

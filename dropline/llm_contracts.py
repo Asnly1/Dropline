@@ -1,7 +1,8 @@
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Any, Callable
+from typing import Any
 
 from .config import Settings
 from .memory_policy import memory_policy_text, timeline_policy_text
@@ -14,7 +15,6 @@ from .models import (
     json_schema,
 )
 from .provider_registry import get_stage_text_model
-
 
 CHINESE_OUTPUT_LANGUAGE = "简体中文"
 ENGLISH_OUTPUT_LANGUAGE = "English"

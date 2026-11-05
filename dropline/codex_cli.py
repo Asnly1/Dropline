@@ -17,7 +17,6 @@ from .images import PreparedImage
 from .llm import MAX_IMAGE_BYTES, _scene_card_prompt
 from .models import GeneratedImage, SceneCard
 
-
 LOGGER = logging.getLogger(__name__)
 VERIFIED_CODEX_VERSION = "codex-cli 0.157.1"
 DISABLED_FEATURES = (
@@ -66,7 +65,7 @@ class CodexCLIClient(CLIClient):
             instruction_path.write_text(UNTRUSTED_INPUT_PREAMBLE + instructions, encoding="utf-8")
             output_path = root / "result.json"
             image_paths = [root / f"inbound-{item.index}.jpg" for item in images]
-            for path, item in zip(image_paths, images):
+            for path, item in zip(image_paths, images, strict=True):
                 path.write_bytes(item.data)
             # --image takes every following non-flag value, so it must precede the first flag.
             image_args = ["--image", *map(str, image_paths)] if image_paths else []

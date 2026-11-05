@@ -2,12 +2,13 @@ from __future__ import annotations
 
 import logging
 import random
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
 from email import policy
 from email.parser import BytesParser
 from pathlib import Path
-from typing import Any, Sequence
+from typing import Any
 
 from .alerts import notify_run_failure
 from .cadence import CadenceDecision, decide_cadence, local_date
@@ -29,13 +30,21 @@ from .mail import (
     strip_known_paragraphs,
 )
 from .memory import MemoryManager
-from .models import AttachmentMeta
-from .models import ModelValidationError, NormalizedInboundMessage, RunOutcome, Stage1Result, Stage2Result
-from .models import RawInboundMessage, StoredInboundMessage, StoredOutboundMessage, StoredRun
+from .models import (
+    AttachmentMeta,
+    ModelValidationError,
+    NormalizedInboundMessage,
+    RawInboundMessage,
+    RunOutcome,
+    Stage1Result,
+    Stage2Result,
+    StoredInboundMessage,
+    StoredOutboundMessage,
+    StoredRun,
+)
 from .provider_registry import get_provider_spec
 from .storage import OUTBOUND_PENDING, OUTBOUND_SENT, RunLockError, StateStore
 from .utils import hash_text, new_run_id, now_in_timezone
-
 
 LOGGER = logging.getLogger(__name__)
 
@@ -92,7 +101,7 @@ class PipelineService:
     def run_once(self, *, respect_cadence: bool = True) -> RunOutcome:
         try:
             context = self._prepare_run()
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             LOGGER.exception("Pipeline run failed during preparation")
             return RunOutcome(
                 success=False,

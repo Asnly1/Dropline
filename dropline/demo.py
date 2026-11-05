@@ -7,14 +7,20 @@ import json
 import shutil
 import sys
 import tempfile
+from collections.abc import Callable
 from dataclasses import replace
 from datetime import datetime, timedelta
 from email.message import EmailMessage
 from email.utils import format_datetime, make_msgid
 from pathlib import Path
-from typing import Any, Callable, TextIO
+from typing import Any, TextIO
 
-from .config import Settings, _build_document_paths, load_settings, validate_llm_settings
+from .config import (
+    Settings,
+    _build_document_paths,
+    load_settings,
+    validate_llm_settings,
+)
 from .export_letters import GENERATOR_MARKER, PAGE_CSS, Letter, render_letter_html
 from .llm import build_ai_client
 from .memory import MemoryManager
@@ -28,7 +34,6 @@ from .profile_manager import (
     load_relationship_profile_meta,
 )
 from .storage import StateStore
-
 
 DEMO_USER_ADDRESS = "you@demo.invalid"
 DEMO_CHARACTER_ADDRESS = "character@demo.invalid"
@@ -77,10 +82,13 @@ def run_demo(
     validate_llm_settings(settings)
     target = Path(out_dir) if out_dir else settings.repo_root / "demo_output" / datetime.now().strftime("%Y%m%d-%H%M%S")
     index_path = target / "index.html"
-    if target.exists() and any(target.iterdir()):
-        if not index_path.is_file() or GENERATOR_MARKER not in index_path.read_text(encoding="utf-8", errors="replace"):
-            print(f"Argument error: --out {target} is not empty; choose an empty or new directory.", file=output)
-            return 1
+    if (
+        target.exists()
+        and any(target.iterdir())
+        and (not index_path.is_file() or GENERATOR_MARKER not in index_path.read_text(encoding="utf-8", errors="replace"))
+    ):
+        print(f"Argument error: --out {target} is not empty; choose an empty or new directory.", file=output)
+        return 1
 
     with tempfile.TemporaryDirectory(prefix="dropline-demo-") as temp:
         demo_settings = _demo_settings(settings, profile, Path(temp))

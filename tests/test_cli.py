@@ -12,12 +12,16 @@ from pathlib import Path
 from unittest.mock import patch
 from zoneinfo import ZoneInfo
 
-from dropline import cli, run_once as run_once_module
-from dropline.alerts import ALERT_KIND_FAILURES, ALERT_KIND_QUARANTINE, last_alert_at_key
+from dropline import cli
+from dropline import run_once as run_once_module
+from dropline.alerts import (
+    ALERT_KIND_FAILURES,
+    ALERT_KIND_QUARANTINE,
+    last_alert_at_key,
+)
 from dropline.models import NormalizedInboundMessage, RunOutcome
 from dropline.scheduler import SCHEDULED_FOR_DATE_KEY, TARGET_SEND_TIME_KEY
 from dropline.storage import StateStore
-
 from tests.helpers import create_test_repo, load_test_settings, mark_consumed
 
 

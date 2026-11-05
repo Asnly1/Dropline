@@ -23,7 +23,6 @@ from .models import StoredInboundMessage, StoredOutboundMessage
 from .profile_manager import session_archive_dir
 from .profiles import _resolve_scoped_store
 
-
 MAX_IMAGE_EDGE = 1200
 JPEG_QUALITY = 80
 GENERATOR_MARKER = '<meta name="generator" content="dropline export">'
@@ -139,14 +138,17 @@ def export_letters(
     archive_root = session_archive_dir(settings.repo_root, character.slug, relationship.slug)
     target = Path(out_dir) if out_dir else settings.repo_root / "export_output" / f"{character.slug}-{relationship.slug}"
     index_path = target / "index.html"
-    if target.exists() and any(target.iterdir()):
-        if not index_path.is_file() or GENERATOR_MARKER not in index_path.read_text(encoding="utf-8", errors="replace"):
-            print(
-                f"Argument error: --out {target} is not empty and was not created by dropline export; "
-                "choose an empty or new directory.",
-                file=output,
-            )
-            return 1
+    if (
+        target.exists()
+        and any(target.iterdir())
+        and (not index_path.is_file() or GENERATOR_MARKER not in index_path.read_text(encoding="utf-8", errors="replace"))
+    ):
+        print(
+            f"Argument error: --out {target} is not empty and was not created by dropline export; "
+            "choose an empty or new directory.",
+            file=output,
+        )
+        return 1
     images_out: dict[str, bytes] = {}
 
     def to_local(value: str) -> datetime | None:

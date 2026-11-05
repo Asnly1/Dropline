@@ -4,7 +4,6 @@ import random
 import re
 from dataclasses import dataclass
 
-
 # Code picks the letter's form; the model only writes it.
 LETTER_KIND_WEIGHTS = {"letter": 70, "note": 15, "enclosure": 8, "cast_letter": 7}
 CAST_LETTER_MIN_DAYS = 7
@@ -17,6 +16,10 @@ class LetterPlan:
 
     def to_dict(self) -> dict[str, str]:
         return {"kind": self.kind, "author": self.author}
+
+
+# LetterPlan is frozen, so one shared default instance is safe.
+DEFAULT_LETTER_PLAN = LetterPlan()
 
 
 def choose_letter_plan(

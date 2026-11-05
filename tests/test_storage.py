@@ -10,9 +10,7 @@ from zoneinfo import ZoneInfo
 
 from dropline.models import AttachmentMeta, NormalizedInboundMessage
 from dropline.storage import RUNS_TODAY_KEY, SessionScope, StateStore
-
 from tests.helpers import create_test_repo, load_test_settings, mark_consumed
-
 
 LEGACY_INBOUND_SCHEMA = """
 CREATE TABLE kv_state (

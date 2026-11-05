@@ -11,7 +11,12 @@ from dataclasses import replace
 from pathlib import Path
 from unittest.mock import patch
 
-from dropline.codex_cli import CodexCLIClient, VERIFIED_CODEX_VERSION, _completed_thread, _read_generated_png
+from dropline.codex_cli import (
+    VERIFIED_CODEX_VERSION,
+    CodexCLIClient,
+    _completed_thread,
+    _read_generated_png,
+)
 from dropline.config import CLI_DEFAULTS
 from dropline.images import PreparedImage
 from dropline.llm import build_ai_client
@@ -24,7 +29,6 @@ from tests.test_llm import (
     _stage1_payload_json,
     _stage2_payload_json,
 )
-
 
 EVENTS = '\n'.join(json.dumps(event) for event in (
     {"type": "thread.started", "thread_id": "test-thread"},

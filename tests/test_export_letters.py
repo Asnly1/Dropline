@@ -2,8 +2,8 @@ from __future__ import annotations
 
 import io
 import json
-import tempfile
 import struct
+import tempfile
 import unittest
 import zlib
 from datetime import date
@@ -16,7 +16,6 @@ from PIL import EpsImagePlugin, Image
 from dropline.export_letters import export_letters
 from dropline.models import NormalizedInboundMessage
 from dropline.storage import StateStore
-
 from tests.helpers import create_test_repo, load_test_settings
 
 

@@ -10,7 +10,18 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Sequence, TextIO
 
-from . import init_state, install_scheduler, profiles, reset_dev_state, run_once, scheduler_tick, stale_runs, uninstall_scheduler
+from . import (
+    init_state,
+    install_scheduler,
+    memory_ui,
+    profiles,
+    recovery,
+    reset_dev_state,
+    run_once,
+    scheduler_tick,
+    stale_runs,
+    uninstall_scheduler,
+)
 from .config import load_settings, resolve_repo_root_from_config
 from . import model_selection
 from .scheduler_support import DEFAULT_SCHEDULER_TASK_NAME
@@ -317,6 +328,23 @@ def _handle_mark_stale_runs_failed(args: argparse.Namespace) -> int:
     )
 
 
+def _handle_status(args: argparse.Namespace) -> int:
+    return recovery.status_command(args.config)
+
+
+def _handle_requeue_inbound(args: argparse.Namespace) -> int:
+    return recovery.requeue_inbound_command(args.config, imap_uid=int(args.uid))
+
+
+def _handle_memory_ui(args: argparse.Namespace) -> int:
+    return memory_ui.memory_ui_command(
+        args.config,
+        host=args.host,
+        port=int(args.port),
+        open_browser=not args.no_browser,
+    )
+
+
 def _validate_delete_inbound_args(args: argparse.Namespace) -> None:
     has_uid = not _is_blank(getattr(args, "uid", None))
     has_all = bool(getattr(args, "all", False))
@@ -339,6 +367,16 @@ def _validate_delete_outbound_args(args: argparse.Namespace) -> None:
         raise CLIArgumentError("exactly one of --message-id or --all is required")
 
 
+def _validate_requeue_inbound_args(args: argparse.Namespace) -> None:
+    try:
+        parsed = int(str(args.uid))
+    except ValueError as exc:
+        raise CLIArgumentError("--uid must be a positive integer") from exc
+    if parsed <= 0:
+        raise CLIArgumentError("--uid must be a positive integer")
+    args.uid = str(parsed)
+
+
 def _validate_mark_stale_runs_failed_args(args: argparse.Namespace) -> None:
     try:
         parsed = int(str(args.older_than_days))
@@ -357,6 +395,18 @@ def _validate_positive_limit_args(args: argparse.Namespace) -> None:
     if parsed <= 0:
         raise CLIArgumentError("--limit must be a positive integer")
     args.limit = str(parsed)
+
+
+def _validate_memory_ui_args(args: argparse.Namespace) -> None:
+    if _is_blank(args.host):
+        raise CLIArgumentError("--host must not be empty")
+    try:
+        parsed = int(str(args.port))
+    except ValueError as exc:
+        raise CLIArgumentError("--port must be an integer between 0 and 65535") from exc
+    if parsed < 0 or parsed > 65535:
+        raise CLIArgumentError("--port must be an integer between 0 and 65535")
+    args.port = str(parsed)
 
 
 YES_OPTION = OptionSpec(("--yes",), "yes", "Skip interactive confirmation", default=False, action="store_true")
@@ -666,6 +716,16 @@ COMMAND_SPECS = (
         validator=_validate_delete_outbound_args,
     ),
     CommandSpec(
+        name="requeue-inbound",
+        help="Clear quarantine and reset the failed-attempt count for one inbound message in the active session.",
+        handler=_handle_requeue_inbound,
+        options=(
+            CONFIG_OPTION,
+            OptionSpec(("--uid",), "uid", "Inbound IMAP UID", prompt="Inbound IMAP UID", required=True, metavar="UID"),
+        ),
+        validator=_validate_requeue_inbound_args,
+    ),
+    CommandSpec(
         name="init-state",
         help="Initialize SQLite state and memory files for the active profile.",
         handler=_handle_init_state,
@@ -740,6 +800,14 @@ COMMAND_SPECS = (
         validator=_validate_mark_stale_runs_failed_args,
     ),
     CommandSpec(
+        name="status",
+        help="Show recent runs, failure counters, inbox/outbox state, and today's schedule for the active session.",
+        handler=_handle_status,
+        options=(
+            CONFIG_OPTION,
+        ),
+    ),
+    CommandSpec(
         name="install-scheduler",
         help="Install the scheduler job for macOS or Windows.",
         handler=_handle_install_scheduler,
@@ -797,6 +865,30 @@ COMMAND_SPECS = (
             YES_OPTION,
         ),
         confirm_message="Reset local runtime state?",
+    ),
+    CommandSpec(
+        name="memory-ui",
+        help="Open a local web page to view and edit the active session's memory.",
+        handler=_handle_memory_ui,
+        options=(
+            CONFIG_OPTION,
+            OptionSpec(("--host",), "host", "Address to listen on", default=memory_ui.DEFAULT_HOST, metavar="HOST"),
+            OptionSpec(
+                ("--port",),
+                "port",
+                "Port to listen on (0 picks a free port)",
+                default=memory_ui.DEFAULT_PORT,
+                metavar="PORT",
+            ),
+            OptionSpec(
+                ("--no-browser",),
+                "no_browser",
+                "Do not open the page in a browser",
+                default=False,
+                action="store_true",
+            ),
+        ),
+        validator=_validate_memory_ui_args,
     ),
 )
 

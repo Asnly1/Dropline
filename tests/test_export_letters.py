@@ -81,7 +81,7 @@ class ExportLettersTests(unittest.TestCase):
             subject="Re: Rainy day", raw_path=run1 / "outbox_raw.eml", image_path=Path("/deleted/scene.png"),
             run_id="run-1", batch_id="batch-1",
         )
-        store.complete_outbound_run(message_id="<out-1@example.com>", run_id="run-1", imap_uids=[7],
+        store.complete_outbound_run(message_id="<out-1@example.com>", run_id="run-1", message_keys=[(0, 7)],
                                     finished_at="2026-05-01T20:06:00-07:00")
 
         # Round 2: initiative letter without scene image or normalized json.

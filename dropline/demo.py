@@ -45,9 +45,10 @@ class MemoryInboundClient:
 
     def fetch_since(
         self, since_uid: int, limit: int, allowlist_senders: tuple[str, ...] = (), received_since=None,
-    ) -> tuple[list[RawInboundMessage], int]:
+    ) -> tuple[list[RawInboundMessage], int, int]:
         fresh = [item for item in self.messages if item.imap_uid > since_uid]
-        return (fresh[:limit] if limit > 0 else fresh), max((item.imap_uid for item in fresh), default=0)
+        # UIDVALIDITY 0 means unknown, so the pipeline records no epoch for this throwaway mailbox.
+        return (fresh[:limit] if limit > 0 else fresh), max((item.imap_uid for item in fresh), default=0), 0
 
 
 class MemoryOutboundClient:

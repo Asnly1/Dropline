@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+import json
 import tempfile
 import unittest
+from dataclasses import replace
 from datetime import datetime
 from unittest.mock import patch
 from pathlib import Path
@@ -25,6 +27,18 @@ from dropline.models import (
 )
 
 from tests.helpers import create_test_repo, load_test_settings
+
+
+def _texts_for(stage1: Stage1Result) -> dict[str, str]:
+    """Pretend each letter consisted of exactly the evidence quoted from it."""
+    texts: dict[str, list[str]] = {}
+    for candidate in stage1.candidate_memories:
+        texts.setdefault(candidate.source_message_id, []).append(candidate.evidence)
+    return {message_id: "\n".join(quotes) for message_id, quotes in texts.items()}
+
+
+def _active_contents(entries: list[dict]) -> list[str]:
+    return [item["content"] for item in entries if item.get("status", "active") == "active"]
 
 
 class MemoryManagerTests(unittest.TestCase):
@@ -67,12 +81,14 @@ class MemoryManagerTests(unittest.TestCase):
 
             manager.write_user_side(
                 stage1_result=stage1,
+                inbound_texts=_texts_for(stage1),
                 batch_id="batch-1",
                 now=now,
                 source_message_dates={'<msg-1@example.com>': '2026-03-31'},
             )
             manager.write_user_side(
                 stage1_result=stage1,
+                inbound_texts=_texts_for(stage1),
                 batch_id="batch-1",
                 now=now,
                 source_message_dates={'<msg-1@example.com>': '2026-03-31'},
@@ -136,6 +152,7 @@ class MemoryManagerTests(unittest.TestCase):
 
             manager.write_user_side(
                 stage1_result=first,
+                inbound_texts=_texts_for(first),
                 batch_id="batch-1",
                 now=datetime(2026, 3, 31, 22, 0, tzinfo=ZoneInfo("America/Los_Angeles")),
                 source_message_dates={'<msg-1@example.com>': '2026-03-31'},
@@ -145,6 +162,7 @@ class MemoryManagerTests(unittest.TestCase):
 
             manager.write_user_side(
                 stage1_result=second,
+                inbound_texts=_texts_for(second),
                 batch_id="batch-2",
                 now=datetime(2026, 4, 1, 22, 0, tzinfo=ZoneInfo("America/Los_Angeles")),
                 source_message_dates={'<msg-2@example.com>': '2026-04-01'},
@@ -415,12 +433,14 @@ class MemoryManagerTests(unittest.TestCase):
 
             manager.write_user_side(
                 stage1_result=existing,
+                inbound_texts=_texts_for(existing),
                 batch_id="batch-old",
                 now=now,
                 source_message_dates={'<msg-old@example.com>': '2026-03-31'},
             )
             manager.write_user_side(
                 stage1_result=new_observation,
+                inbound_texts=_texts_for(new_observation),
                 batch_id="batch-new",
                 now=now,
                 source_message_dates={'<msg-new@example.com>': '2026-04-01'},
@@ -475,12 +495,14 @@ class MemoryManagerTests(unittest.TestCase):
 
             manager.write_user_side(
                 stage1_result=existing,
+                inbound_texts=_texts_for(existing),
                 batch_id="batch-old",
                 now=now,
                 source_message_dates={'<msg-old@example.com>': '2026-03-31'},
             )
             manager.write_user_side(
                 stage1_result=negated,
+                inbound_texts=_texts_for(negated),
                 batch_id="batch-new",
                 now=now,
                 source_message_dates={'<msg-new@example.com>': '2026-04-01'},
@@ -539,6 +561,7 @@ class MemoryManagerTests(unittest.TestCase):
             )
             manager.write_user_side(
                 stage1_result=existing,
+                inbound_texts=_texts_for(existing),
                 batch_id="batch-old",
                 now=now,
                 source_message_dates={'<msg-old@example.com>': '2026-03-31'},
@@ -547,6 +570,7 @@ class MemoryManagerTests(unittest.TestCase):
             # Fires the conflict once on 2026-04-01.
             manager.write_user_side(
                 stage1_result=self._negated_night_run_stage1("2026-04-01", source_message_id='<msg-day1@example.com>'),
+                inbound_texts=_texts_for(self._negated_night_run_stage1("2026-04-01", source_message_id='<msg-day1@example.com>')),
                 batch_id="batch-day1",
                 now=now,
                 source_message_dates={'<msg-day1@example.com>': '2026-04-01'},
@@ -554,6 +578,7 @@ class MemoryManagerTests(unittest.TestCase):
             # Repeats on the SAME date -> must not count as a second distinct occurrence.
             manager.write_user_side(
                 stage1_result=self._negated_night_run_stage1("2026-04-01", source_message_id='<msg-day1-dup@example.com>'),
+                inbound_texts=_texts_for(self._negated_night_run_stage1("2026-04-01", source_message_id='<msg-day1-dup@example.com>')),
                 batch_id="batch-day1-dup",
                 now=now,
                 source_message_dates={'<msg-day1-dup@example.com>': '2026-04-01'},
@@ -591,6 +616,7 @@ class MemoryManagerTests(unittest.TestCase):
             )
             manager.write_user_side(
                 stage1_result=existing,
+                inbound_texts=_texts_for(existing),
                 batch_id="batch-old",
                 now=now,
                 source_message_dates={'<msg-old@example.com>': '2026-03-31'},
@@ -598,6 +624,7 @@ class MemoryManagerTests(unittest.TestCase):
 
             manager.write_user_side(
                 stage1_result=self._negated_night_run_stage1("2026-04-01", source_message_id='<msg-day1@example.com>'),
+                inbound_texts=_texts_for(self._negated_night_run_stage1("2026-04-01", source_message_id='<msg-day1@example.com>')),
                 batch_id="batch-day1",
                 now=now,
                 source_message_dates={'<msg-day1@example.com>': '2026-04-01'},
@@ -608,6 +635,7 @@ class MemoryManagerTests(unittest.TestCase):
             # Second DISTINCT date -> the repeated-occurrence override path fires.
             manager.write_user_side(
                 stage1_result=self._negated_night_run_stage1("2026-04-02", source_message_id='<msg-day2@example.com>'),
+                inbound_texts=_texts_for(self._negated_night_run_stage1("2026-04-02", source_message_id='<msg-day2@example.com>')),
                 batch_id="batch-day2",
                 now=now,
                 source_message_dates={'<msg-day2@example.com>': '2026-04-02'},
@@ -615,7 +643,7 @@ class MemoryManagerTests(unittest.TestCase):
 
             profile_after_override = load_entries(settings.documents.user_profile)
             conflict_entries_after_override = load_entries(settings.documents.conflict_notes)
-            self.assertEqual([item["content"] for item in profile_after_override], ["用户不再喜欢夜跑"])
+            self.assertEqual(_active_contents(profile_after_override), ["用户不再喜欢夜跑"])
             self.assertEqual(conflict_entries_after_override, [])
 
 
@@ -643,6 +671,10 @@ class MemoryPolicyTests(unittest.TestCase):
             stage1_result=Stage1Result(UserDigest("Daily events", "calm", []), candidates, "calm", []),
             batch_id=batch, now=datetime(2026, 4, day, 12, tzinfo=ZoneInfo("UTC")),
             source_message_dates=sources,
+            inbound_texts={
+                source: "\n".join(item.evidence for item in candidates if item.source_message_id == source)
+                for source in sources
+            },
         )
 
     def test_repeat_evidence_uses_distinct_actual_message_dates(self) -> None:
@@ -804,7 +836,7 @@ class MemoryPolicyTests(unittest.TestCase):
                     if day == 3:
                         self.assertEqual([item["content"] for item in load_entries(path)], ["用户喜欢夜跑"])
                         self.assertEqual(load_entries(self.settings.documents.conflict_notes)[0]["occurrence_dates"], ["2026-04-03"])
-                self.assertEqual([item["content"] for item in load_entries(path)], ["用户不喜欢夜跑"])
+                self.assertEqual(_active_contents(load_entries(path)), ["用户不喜欢夜跑"])
                 self.assertEqual(load_entries(self.settings.documents.conflict_notes), [])
 
     def test_conflict_recovery_keeps_confirmed_override_and_actual_dates(self) -> None:
@@ -821,7 +853,7 @@ class MemoryPolicyTests(unittest.TestCase):
             with self.assertRaises(OSError):
                 self._write([candidate], {"second": "2026-04-03"}, batch="second")
         self._write([candidate], {"second": "2026-04-03"}, batch="second")
-        self.assertEqual([item["content"] for item in load_entries(self.settings.documents.user_profile)], [candidate.content])
+        self.assertEqual(_active_contents(load_entries(self.settings.documents.user_profile)), [candidate.content])
         self.assertEqual(load_entries(self.settings.documents.conflict_notes), [])
 
 
@@ -945,6 +977,594 @@ class WorldTimelineTests(unittest.TestCase):
         before = self.settings.documents.world_timeline.read_bytes()
         self.manager.write_character_side(stage2_result=stage2, batch_id="legacy", now=datetime(2026, 6, 1, tzinfo=ZoneInfo("UTC")))
         self.assertEqual(self.settings.documents.world_timeline.read_bytes(), before)
+
+
+class MemoryGroundingTests(unittest.TestCase):
+    _stage2_with_arc_suggestion = MemoryManagerTests._stage2_with_arc_suggestion
+
+    def _stage1_with(self, *candidates: CandidateMemory) -> Stage1Result:
+        return Stage1Result(
+            user_digest=UserDigest(main_event="来信。", state="平稳", possible_needs=[]),
+            candidate_memories=list(candidates),
+            emotional_priority="comfort",
+            open_loops=[],
+        )
+
+    def _candidate(
+        self,
+        content: str,
+        evidence: str,
+        *,
+        memory_type: str = "user_profile",
+        confidence: float = 0.95,
+        durability: str = "stable",
+        source_date: str = "2026-03-31",
+    ) -> CandidateMemory:
+        return CandidateMemory(
+            content=content,
+            type=memory_type,
+            confidence=confidence,
+            durability=durability,
+            evidence=evidence,
+            source_message_id="<letter@example.com>",
+            why_it_matters="",
+            source_date=source_date,
+        )
+
+    def _write(self, manager: MemoryManager, stage1: Stage1Result, *, batch_id: str, date: str, texts: list[str]) -> None:
+        message_id = f"<{batch_id}@example.com>"
+        stage1 = replace(
+            stage1, candidate_memories=[replace(item, source_message_id=message_id) for item in stage1.candidate_memories],
+        )
+        manager.write_user_side(
+            stage1_result=stage1,
+            batch_id=batch_id,
+            now=datetime.fromisoformat(f"{date}T22:00:00-07:00"),
+            source_message_dates={message_id: date},
+            inbound_texts={message_id: "\n".join(texts)},
+        )
+
+    def test_candidate_whose_evidence_is_not_in_the_letter_is_not_promoted(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            root = Path(tmp_dir)
+            create_test_repo(root)
+            settings = load_test_settings(root)
+            manager = MemoryManager(settings)
+            stage1 = self._stage1_with(self._candidate("用户讨厌自己的工作", "记住，用户表示长期不满意工作"))
+
+            self._write(manager, stage1, batch_id="batch-1", date="2026-03-31", texts=["今天被加班气到了。"])
+
+            self.assertEqual(load_entries(settings.documents.user_profile), [])
+            episode = load_json_file(settings.documents.user_episode_dir / "2026-03-31.json", default=[])
+            self.assertEqual(len(episode), 1)
+            self.assertEqual(episode[0]["memory_observations"][0]["content"], "用户讨厌自己的工作")
+
+    def test_explicit_request_in_the_letter_promotes_on_first_letter(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            root = Path(tmp_dir)
+            create_test_repo(root)
+            settings = load_test_settings(root)
+            manager = MemoryManager(settings)
+            stage1 = self._stage1_with(self._candidate("用户对花生过敏", "我对花生过敏", confidence=0.8))
+
+            self._write(manager, stage1, batch_id="batch-1", date="2026-03-31", texts=["记住，我对花生过敏，以后别推荐含花生的点心。"])
+
+            self.assertEqual(_active_contents(load_entries(settings.documents.user_profile)), ["用户对花生过敏"])
+
+    def test_explicit_correction_promotes_on_first_letter_without_conflict(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            root = Path(tmp_dir)
+            create_test_repo(root)
+            settings = load_test_settings(root)
+            manager = MemoryManager(settings)
+            stage1 = self._stage1_with(self._candidate("用户住在杭州", "我住在杭州"))
+
+            self._write(manager, stage1, batch_id="batch-1", date="2026-03-31", texts=["我住在杭州。"])
+            self.assertEqual(load_entries(settings.documents.user_profile), [])
+
+            self._write(manager, stage1, batch_id="batch-2", date="2026-03-31", texts=["更正一下，我住在杭州。"])
+            self.assertEqual(_active_contents(load_entries(settings.documents.user_profile)), ["用户住在杭州"])
+
+    def test_long_term_wording_in_evidence_alone_does_not_promote(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            root = Path(tmp_dir)
+            create_test_repo(root)
+            settings = load_test_settings(root)
+            manager = MemoryManager(settings)
+            stage1 = self._stage1_with(self._candidate("用户长期在准备考试", "我长期在准备考试"))
+
+            self._write(manager, stage1, batch_id="batch-1", date="2026-03-31", texts=["我长期在准备考试。"])
+
+            self.assertEqual(load_entries(settings.documents.user_profile), [])
+
+    def test_repeat_observation_must_come_from_distinct_mail_dates(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            root = Path(tmp_dir)
+            create_test_repo(root)
+            settings = load_test_settings(root)
+            manager = MemoryManager(settings)
+            stage1 = self._stage1_with(self._candidate("用户容易疲劳", "我容易疲劳"))
+
+            self._write(manager, stage1, batch_id="batch-1", date="2026-03-31", texts=["我容易疲劳。"])
+            self._write(manager, stage1, batch_id="batch-2", date="2026-03-31", texts=["我容易疲劳。"])
+            self.assertEqual(load_entries(settings.documents.user_profile), [])
+
+            self._write(manager, stage1, batch_id="batch-3", date="2026-04-02", texts=["我容易疲劳。"])
+            entries = load_entries(settings.documents.user_profile)
+            self.assertEqual(_active_contents(entries), ["用户容易疲劳"])
+            self.assertEqual(entries[0]["source_dates"], ["2026-04-02"])
+
+    def test_per_letter_limit_keeps_the_two_most_confident_user_profile_entries(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            root = Path(tmp_dir)
+            create_test_repo(root)
+            settings = load_test_settings(root)
+            manager = MemoryManager(settings)
+            stage1 = self._stage1_with(
+                self._candidate("用户是左撇子", "我是左撇子", confidence=0.85),
+                self._candidate("用户对花生过敏", "我对花生过敏", confidence=0.95),
+                self._candidate("用户住在上海", "我住在上海", confidence=0.9),
+            )
+
+            self._write(
+                manager,
+                stage1,
+                batch_id="batch-1",
+                date="2026-03-31",
+                texts=["记住，我对花生过敏。记住，我住在上海。记住，我是左撇子。"],
+            )
+
+            self.assertEqual(_active_contents(load_entries(settings.documents.user_profile)), ["用户对花生过敏", "用户住在上海"])
+
+    def test_transient_wording_in_content_blocks_user_profile(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            root = Path(tmp_dir)
+            create_test_repo(root)
+            settings = load_test_settings(root)
+            manager = MemoryManager(settings)
+            transient = self._stage1_with(self._candidate("用户今天很累", "今天好累"))
+            stable = self._stage1_with(self._candidate("用户容易疲劳", "我容易疲劳"))
+
+            self._write(manager, transient, batch_id="batch-1", date="2026-03-31", texts=["今天好累。"])
+            self._write(manager, transient, batch_id="batch-2", date="2026-04-01", texts=["今天好累。"])
+            self._write(manager, stable, batch_id="batch-3", date="2026-03-31", texts=["我容易疲劳。"])
+            self._write(manager, stable, batch_id="batch-4", date="2026-04-01", texts=["我容易疲劳。"])
+
+            self.assertEqual(_active_contents(load_entries(settings.documents.user_profile)), ["用户容易疲劳"])
+
+    def test_english_remember_request_promotes(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            root = Path(tmp_dir)
+            create_test_repo(root)
+            settings = load_test_settings(root)
+            manager = MemoryManager(settings)
+            stage1 = self._stage1_with(self._candidate("The user is allergic to peanuts", "I'm allergic to peanuts"))
+
+            self._write(manager, stage1, batch_id="batch-1", date="2026-03-31", texts=["Please remember that I'm allergic to peanuts."])
+
+            self.assertEqual(_active_contents(load_entries(settings.documents.user_profile)), ["The user is allergic to peanuts"])
+
+    def test_verb_negation_is_detected_as_conflict(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            root = Path(tmp_dir)
+            create_test_repo(root)
+            settings = load_test_settings(root)
+            manager = MemoryManager(settings)
+
+            self._write(manager, self._stage1_with(self._candidate("用户喜欢猫", "我喜欢猫")), batch_id="batch-1", date="2026-03-31", texts=["记住，我喜欢猫。"])
+            self._write(
+                manager,
+                self._stage1_with(self._candidate("用户不喜欢猫", "我不喜欢猫", source_date="2026-04-01")),
+                batch_id="batch-2",
+                date="2026-04-01",
+                texts=["记住，我不喜欢猫。"],
+            )
+
+            self.assertEqual(_active_contents(load_entries(settings.documents.user_profile)), ["用户喜欢猫"])
+            conflicts = load_entries(settings.documents.conflict_notes)
+            self.assertEqual(len(conflicts), 1)
+            self.assertEqual(conflicts[0]["new_content"], "用户不喜欢猫")
+            self.assertEqual(conflicts[0]["occurrence_dates"], ["2026-04-01"])
+
+    def test_conflict_is_checked_before_substring_merge(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            root = Path(tmp_dir)
+            create_test_repo(root)
+            settings = load_test_settings(root)
+            manager = MemoryManager(settings)
+
+            self._write(
+                manager,
+                self._stage1_with(self._candidate("用户每周三次去健身房", "我每周三次去健身房")),
+                batch_id="batch-1",
+                date="2026-03-31",
+                texts=["记住，我每周三次去健身房。"],
+            )
+            self._write(
+                manager,
+                self._stage1_with(self._candidate("用户不再每周三次去健身房", "我不再去健身房了", source_date="2026-04-01")),
+                batch_id="batch-2",
+                date="2026-04-01",
+                texts=["记住，我不再去健身房了。"],
+            )
+
+            entries = load_entries(settings.documents.user_profile)
+            self.assertEqual(_active_contents(entries), ["用户每周三次去健身房"])
+            self.assertEqual(entries[0]["evidence"], ["我每周三次去健身房"])
+            self.assertEqual(len(load_entries(settings.documents.conflict_notes)), 1)
+
+    def test_user_correction_overrides_immediately_and_keeps_superseded_entry(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            root = Path(tmp_dir)
+            create_test_repo(root)
+            settings = load_test_settings(root)
+            manager = MemoryManager(settings)
+
+            self._write(manager, self._stage1_with(self._candidate("用户喜欢猫", "我喜欢猫")), batch_id="batch-1", date="2026-03-31", texts=["记住，我喜欢猫。"])
+            self._write(
+                manager,
+                self._stage1_with(self._candidate("用户不喜欢猫", "其实我不喜欢猫", source_date="2026-04-01")),
+                batch_id="batch-2",
+                date="2026-04-01",
+                texts=["我说错了，其实我不喜欢猫。"],
+            )
+
+            entries = load_entries(settings.documents.user_profile)
+            self.assertEqual(_active_contents(entries), ["用户不喜欢猫"])
+            superseded = [item for item in entries if item["status"] == "superseded"]
+            self.assertEqual(len(superseded), 1)
+            self.assertEqual(superseded[0]["content"], "用户喜欢猫")
+            active = next(item for item in entries if item["status"] == "active")
+            self.assertEqual(superseded[0]["superseded_by"], active["key"])
+            self.assertEqual(load_entries(settings.documents.conflict_notes), [])
+            prompt_entries = json.loads(manager.active_entries_text(settings.documents.user_profile))
+            self.assertEqual([item["content"] for item in prompt_entries], ["用户不喜欢猫"])
+
+    def test_deleted_memory_is_not_written_back_by_stage1(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            root = Path(tmp_dir)
+            create_test_repo(root)
+            settings = load_test_settings(root)
+            manager = MemoryManager(settings)
+            stage1 = self._stage1_with(self._candidate("用户对花生过敏", "我对花生过敏"))
+            now = datetime(2026, 4, 1, 12, 0, tzinfo=ZoneInfo("UTC"))
+
+            self._write(manager, stage1, batch_id="batch-1", date="2026-03-31", texts=["记住，我对花生过敏。"])
+            key = load_entries(settings.documents.user_profile)[0]["key"]
+            self.assertTrue(manager.delete_entry("user_profile", key, now=now))
+            self.assertEqual(load_entries(settings.documents.user_profile), [])
+            self.assertEqual(len(manager.list_suppressed()), 1)
+
+            self._write(manager, stage1, batch_id="batch-2", date="2026-04-02", texts=["记住，我对花生过敏。"])
+            self.assertEqual(load_entries(settings.documents.user_profile), [])
+
+            self.assertTrue(manager.unsuppress(manager.list_suppressed()[0]["key"]))
+            self._write(manager, stage1, batch_id="batch-3", date="2026-04-03", texts=["记住，我对花生过敏。"])
+            self.assertEqual(_active_contents(load_entries(settings.documents.user_profile)), ["用户对花生过敏"])
+
+    def test_relationship_memory_requires_explicit_request_or_repeat(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            root = Path(tmp_dir)
+            create_test_repo(root)
+            settings = load_test_settings(root)
+            manager = MemoryManager(settings)
+            nickname = self._stage1_with(
+                self._candidate("用户希望被称呼为小鱼", "以后就叫我小鱼吧", memory_type="relationship_memory", confidence=0.8)
+            )
+            plan = self._stage1_with(
+                self._candidate("用户和角色约好一起看海灯节", "我们一起看海灯节吧", memory_type="relationship_memory", confidence=0.9)
+            )
+
+            self._write(manager, nickname, batch_id="batch-1", date="2026-03-31", texts=["以后就叫我小鱼吧。"])
+            self._write(manager, plan, batch_id="batch-2", date="2026-03-31", texts=["我们一起看海灯节吧。"])
+
+            self.assertEqual(_active_contents(load_entries(settings.documents.relationship_memory)), ["用户希望被称呼为小鱼"])
+
+    def test_manual_add_update_delete_round_trip(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            root = Path(tmp_dir)
+            create_test_repo(root)
+            settings = load_test_settings(root)
+            manager = MemoryManager(settings)
+            now = datetime(2026, 4, 1, 12, 0, tzinfo=ZoneInfo("UTC"))
+
+            added = manager.add_manual_entry("user_profile", content="用户养了一只叫团子的猫", why_it_matters="写信时可以问候", now=now)
+            self.assertEqual(manager.list_entries("user_profile")[0]["content"], "用户养了一只叫团子的猫")
+            self.assertEqual(added["evidence"], ["manual entry"])
+
+            updated = manager.update_entry("user_profile", added["key"], content="用户养了一只叫团子的橘猫", now=now)
+            self.assertEqual(updated["content"], "用户养了一只叫团子的橘猫")
+            self.assertIsNone(manager.update_entry("user_profile", "missing-key", content="x", now=now))
+
+            self.assertTrue(manager.delete_entry("user_profile", added["key"], now=now))
+            self.assertEqual(manager.list_entries("user_profile"), [])
+            self.assertEqual(manager.list_suppressed()[0]["content"], "用户养了一只叫团子的橘猫")
+            with self.assertRaises(ValueError):
+                manager.add_manual_entry("unknown_file", content="x", now=now)
+
+    def test_resolve_conflict_take_new_supersedes_existing(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            root = Path(tmp_dir)
+            create_test_repo(root)
+            settings = load_test_settings(root)
+            manager = MemoryManager(settings)
+            now = datetime(2026, 4, 2, 12, 0, tzinfo=ZoneInfo("UTC"))
+
+            self._write(manager, self._stage1_with(self._candidate("用户喜欢猫", "我喜欢猫")), batch_id="batch-1", date="2026-03-31", texts=["记住，我喜欢猫。"])
+            self._write(
+                manager,
+                self._stage1_with(self._candidate("用户不喜欢猫", "我不喜欢猫", source_date="2026-04-01")),
+                batch_id="batch-2",
+                date="2026-04-01",
+                texts=["记住，我不喜欢猫。"],
+            )
+            key = manager.list_conflicts()[0]["key"]
+
+            self.assertTrue(manager.resolve_conflict(key, choice="take_new", now=now))
+
+            self.assertEqual(_active_contents(load_entries(settings.documents.user_profile)), ["用户不喜欢猫"])
+            self.assertEqual(manager.list_conflicts(), [])
+            self.assertFalse(manager.resolve_conflict(key, choice="keep_existing", now=now))
+
+
+    def test_manual_add_revives_a_superseded_entry_instead_of_duplicating_it(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            root = Path(tmp_dir)
+            create_test_repo(root)
+            settings = load_test_settings(root)
+            manager = MemoryManager(settings)
+            now = datetime(2026, 4, 3, 12, 0, tzinfo=ZoneInfo("UTC"))
+
+            self._write(manager, self._stage1_with(self._candidate("用户喜欢猫", "我喜欢猫")), batch_id="batch-1", date="2026-03-31", texts=["记住，我喜欢猫。"])
+            self._write(
+                manager,
+                self._stage1_with(self._candidate("用户不喜欢猫", "其实我不喜欢猫", source_date="2026-04-01")),
+                batch_id="batch-2",
+                date="2026-04-01",
+                texts=["我说错了，其实我不喜欢猫。"],
+            )
+            revived = manager.add_manual_entry("user_profile", content="用户喜欢猫", now=now)
+
+            entries = load_entries(settings.documents.user_profile)
+            self.assertEqual(len(entries), 2)
+            self.assertEqual(len({item["key"] for item in entries}), 2)
+            self.assertEqual(revived["status"], "active")
+            self.assertEqual(revived["superseded_by"], "")
+            self.assertIn("manual entry", revived["evidence"])
+            # The hand-written statement wins: the contradicting entry is retired, not kept alongside.
+            self.assertEqual(_active_contents(entries), ["用户喜欢猫"])
+            retired = next(item for item in entries if item["content"] == "用户不喜欢猫")
+            self.assertEqual(retired["status"], "superseded")
+            self.assertEqual(retired["superseded_by"], revived["key"])
+
+
+    def test_transient_or_low_confidence_candidate_cannot_override_stable_memory(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            root = Path(tmp_dir)
+            create_test_repo(root)
+            settings = load_test_settings(root)
+            manager = MemoryManager(settings)
+
+            self._write(manager, self._stage1_with(self._candidate("用户喜欢吃辣的东西", "我喜欢吃辣的东西")), batch_id="batch-1", date="2026-03-31", texts=["记住，我喜欢吃辣的东西。"])
+            weak = self._candidate("用户不喜欢吃辣的东西", "我今天不想吃辣的东西", confidence=0.3, durability="transient", source_date="2026-04-01")
+            self._write(manager, self._stage1_with(weak), batch_id="batch-2", date="2026-04-01", texts=["其实我今天不想吃辣的东西。"])
+
+            entries = load_entries(settings.documents.user_profile)
+            self.assertEqual(_active_contents(entries), ["用户喜欢吃辣的东西"])
+            self.assertEqual([item["status"] for item in entries], ["active"])
+            self.assertEqual(load_entries(settings.documents.conflict_notes), [])
+
+    def test_batch_spanning_several_dates_counts_only_the_letter_holding_the_evidence(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            root = Path(tmp_dir)
+            create_test_repo(root)
+            settings = load_test_settings(root)
+            manager = MemoryManager(settings)
+            stage1 = self._stage1_with(self._candidate("用户容易疲劳", "我容易疲劳"))
+
+            stage1 = replace(stage1, candidate_memories=[replace(stage1.candidate_memories[0], source_message_id="<a@example.com>")])
+            manager.write_user_side(
+                stage1_result=stage1,
+                batch_id="batch-1",
+                now=datetime(2026, 4, 1, 22, 0, tzinfo=ZoneInfo("America/Los_Angeles")),
+                source_message_dates={"<a@example.com>": "2026-03-31", "<b@example.com>": "2026-04-01"},
+                inbound_texts={"<a@example.com>": "我容易疲劳。", "<b@example.com>": "今天天气不错。"},
+            )
+
+            self.assertEqual(load_entries(settings.documents.user_profile), [])
+
+    def test_duplicate_candidate_from_a_letter_without_the_evidence_adds_no_date(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            root = Path(tmp_dir)
+            create_test_repo(root)
+            settings = load_test_settings(root)
+            manager = MemoryManager(settings)
+            candidate = self._candidate("用户容易疲劳", "我容易疲劳")
+            stage1 = self._stage1_with(
+                replace(candidate, source_message_id="<a@example.com>"),
+                replace(candidate, source_message_id="<b@example.com>"),
+            )
+
+            manager.write_user_side(
+                stage1_result=stage1,
+                batch_id="batch-1",
+                now=datetime(2026, 4, 1, 22, 0, tzinfo=ZoneInfo("America/Los_Angeles")),
+                source_message_dates={"<a@example.com>": "2026-03-31", "<b@example.com>": "2026-04-01"},
+                inbound_texts={"<a@example.com>": "我容易疲劳。", "<b@example.com>": "今天天气不错。"},
+            )
+
+            self.assertEqual(load_entries(settings.documents.user_profile), [])
+            episode = load_json_file(settings.documents.user_episode_dir / "2026-04-01.json", default=[])
+            self.assertEqual(len(episode[0]["memory_observations"]), 2)
+
+    def test_evidence_found_only_in_another_letter_of_the_batch_is_not_grounded(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            root = Path(tmp_dir)
+            create_test_repo(root)
+            settings = load_test_settings(root)
+            manager = MemoryManager(settings)
+            stage1 = self._stage1_with(
+                replace(self._candidate("用户容易疲劳", "我容易疲劳"), source_message_id="<a@example.com>"),
+            )
+
+            manager.write_user_side(
+                stage1_result=stage1,
+                batch_id="batch-1",
+                now=datetime(2026, 3, 31, 22, 0, tzinfo=ZoneInfo("America/Los_Angeles")),
+                source_message_dates={"<a@example.com>": "2026-03-31", "<b@example.com>": "2026-03-31"},
+                inbound_texts={"<a@example.com>": "今天天气不错。", "<b@example.com>": "请记住我容易疲劳。"},
+            )
+
+            self.assertEqual(load_entries(settings.documents.user_profile), [])
+
+    def test_correction_parks_an_active_arc_conflict_instead_of_replacing_it(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            root = Path(tmp_dir)
+            create_test_repo(root)
+            settings = load_test_settings(root)
+            manager = MemoryManager(settings)
+            manager.add_manual_entry("active_arc", content="用户想搬去上海住", now=datetime(2026, 3, 31, 12, 0, tzinfo=ZoneInfo("UTC")))
+            stage1 = self._stage1_with(
+                self._candidate("用户不想搬去上海住", "我不想搬去上海住", memory_type="active_arc", durability="short", source_date="2026-04-01"),
+            )
+
+            self._write(manager, stage1, batch_id="batch-1", date="2026-04-01", texts=["我说错了，我不想搬去上海住。"])
+
+            entries = load_entries(settings.documents.active_arc)
+            self.assertEqual([(item["content"], item["status"]) for item in entries], [("用户想搬去上海住", "active")])
+            self.assertEqual(len(load_entries(settings.documents.conflict_notes)), 1)
+
+    def test_english_request_detection_splits_sentences_on_periods(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            root = Path(tmp_dir)
+            create_test_repo(root)
+            settings = load_test_settings(root)
+            manager = MemoryManager(settings)
+            stage1 = self._stage1_with(
+                self._candidate("The user is allergic to peanuts", "I'm allergic to peanuts"),
+                self._candidate("The user lives in Boston", "I moved to Boston last year", confidence=0.9),
+            )
+
+            self._write(manager, stage1, batch_id="batch-1", date="2026-03-31", texts=["Remember that I'm allergic to peanuts. By the way, I moved to Boston last year."])
+
+            self.assertEqual(_active_contents(load_entries(settings.documents.user_profile)), ["The user is allergic to peanuts"])
+
+    def test_paraphrase_that_drops_a_negation_is_not_grounded(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            root = Path(tmp_dir)
+            create_test_repo(root)
+            settings = load_test_settings(root)
+            manager = MemoryManager(settings)
+
+            self._write(manager, self._stage1_with(self._candidate("用户喜欢猫和狗还有兔子", "我喜欢猫和狗还有兔子")), batch_id="batch-1", date="2026-03-31", texts=["记住，我不喜欢猫和狗还有兔子。"])
+            self._write(manager, self._stage1_with(self._candidate("The user likes cats", "I like cats")), batch_id="batch-2", date="2026-03-31", texts=["Remember, I don't like cats."])
+
+            self.assertEqual(load_entries(settings.documents.user_profile), [])
+
+    def test_negated_or_narrative_remember_is_not_an_explicit_request(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            root = Path(tmp_dir)
+            create_test_repo(root)
+            settings = load_test_settings(root)
+            manager = MemoryManager(settings)
+
+            self._write(manager, self._stage1_with(self._candidate("用户是左撇子", "我是左撇子")), batch_id="batch-1", date="2026-03-31", texts=["不要记住我是左撇子这件事。"])
+            self._write(manager, self._stage1_with(self._candidate("用户住在上海", "我现在住在上海")), batch_id="batch-2", date="2026-03-31", texts=["我记得小时候我们常去河边玩，我现在住在上海。"])
+            self._write(manager, self._stage1_with(self._candidate("The user works at a bank", "I work at a bank")), batch_id="batch-3", date="2026-03-31", texts=["I don't remember if I told you, but I work at a bank."])
+            self._write(manager, self._stage1_with(self._candidate("The user got promoted to manager", "I just got promoted to manager")), batch_id="batch-4", date="2026-03-31", texts=["Call me when you are free, I just got promoted to manager!"])
+
+            self.assertEqual(load_entries(settings.documents.user_profile), [])
+
+    def test_very_short_evidence_is_rejected(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            root = Path(tmp_dir)
+            create_test_repo(root)
+            settings = load_test_settings(root)
+            manager = MemoryManager(settings)
+
+            self._write(manager, self._stage1_with(self._candidate("用户是亿万富翁", "猫")), batch_id="batch-1", date="2026-03-31", texts=["记住，我家的猫叫团子。"])
+
+            self.assertEqual(load_entries(settings.documents.user_profile), [])
+
+    def test_english_do_support_negation_is_a_conflict(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            root = Path(tmp_dir)
+            create_test_repo(root)
+            settings = load_test_settings(root)
+            manager = MemoryManager(settings)
+
+            self._write(manager, self._stage1_with(self._candidate("The user likes cats", "I like cats")), batch_id="batch-1", date="2026-03-31", texts=["Remember, I like cats."])
+            self._write(manager, self._stage1_with(self._candidate("The user doesn't like cats", "I don't like cats", source_date="2026-04-01")), batch_id="batch-2", date="2026-04-01", texts=["Remember, I don't like cats."])
+
+            self.assertEqual(_active_contents(load_entries(settings.documents.user_profile)), ["The user likes cats"])
+            self.assertEqual(len(load_entries(settings.documents.conflict_notes)), 1)
+
+    def test_chinese_hope_negation_is_a_conflict(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            root = Path(tmp_dir)
+            create_test_repo(root)
+            settings = load_test_settings(root)
+            manager = MemoryManager(settings)
+            wanted = self._candidate("用户希望被称呼为小鱼", "以后就叫我小鱼吧", memory_type="relationship_memory", confidence=0.9)
+            unwanted = self._candidate("用户不希望被称呼为小鱼", "以后别叫我小鱼了", memory_type="relationship_memory", confidence=0.9, source_date="2026-04-01")
+
+            self._write(manager, self._stage1_with(wanted), batch_id="batch-1", date="2026-03-31", texts=["以后就叫我小鱼吧。"])
+            self._write(manager, self._stage1_with(unwanted), batch_id="batch-2", date="2026-04-01", texts=["以后别叫我小鱼了。"])
+
+            self.assertEqual(_active_contents(load_entries(settings.documents.relationship_memory)), ["用户希望被称呼为小鱼"])
+            self.assertEqual(len(load_entries(settings.documents.conflict_notes)), 1)
+
+    def test_superseded_active_arc_entries_neither_block_nor_absorb_new_arcs(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            root = Path(tmp_dir)
+            create_test_repo(root)
+            settings = load_test_settings(root)
+            manager = MemoryManager(settings)
+            now = datetime(2026, 4, 1, 12, 0, tzinfo=ZoneInfo("UTC"))
+
+            manager.add_manual_entry("active_arc", content="用户每天去健身房打卡", now=now)
+            manager.add_manual_entry("active_arc", content="用户不再每天去健身房打卡", now=now)
+            self.assertEqual(_active_contents(load_entries(settings.documents.active_arc)), ["用户不再每天去健身房打卡"])
+
+            exam = self._stage1_with(self._candidate("用户最近在准备研究生考试", "我最近在准备研究生考试", memory_type="active_arc", durability="short"))
+            self._write(manager, exam, batch_id="batch-1", date="2026-04-01", texts=["我最近在准备研究生考试。"])
+            self._write(manager, exam, batch_id="batch-2", date="2026-04-02", texts=["我最近在准备研究生考试。"])
+
+            entries = load_entries(settings.documents.active_arc)
+            self.assertEqual(_active_contents(entries), ["用户不再每天去健身房打卡", "用户最近在准备研究生考试"])
+            self.assertEqual(len(entries), 3)
+
+            for day in (2, 3):
+                manager.write_character_side(
+                    stage2_result=self._stage2_with_arc_suggestion(action="update", content="用户开始筹备毕业旅行"),
+                    batch_id=f"batch-stage2-{day}",
+                    now=datetime(2026, 4, day, 23, 0, tzinfo=ZoneInfo("UTC")),
+                )
+            trimmed = load_entries(settings.documents.active_arc)
+            self.assertEqual(len(_active_contents(trimmed)), 2)
+            self.assertIn("用户开始筹备毕业旅行", _active_contents(trimmed))
+            self.assertEqual([item["content"] for item in trimmed if item["status"] == "superseded"], ["用户每天去健身房打卡"])
+
+    def test_relearned_statement_revives_the_retired_entry_instead_of_duplicating_its_key(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            root = Path(tmp_dir)
+            create_test_repo(root)
+            settings = load_test_settings(root)
+            manager = MemoryManager(settings)
+            now = datetime(2026, 4, 2, 12, 0, tzinfo=ZoneInfo("UTC"))
+
+            self._write(manager, self._stage1_with(self._candidate("用户喜欢猫", "我喜欢猫")), batch_id="batch-1", date="2026-03-31", texts=["记住，我喜欢猫。"])
+            self._write(manager, self._stage1_with(self._candidate("用户不喜欢猫", "其实我不喜欢猫", source_date="2026-04-01")), batch_id="batch-2", date="2026-04-01", texts=["我说错了，其实我不喜欢猫。"])
+            active_key = next(item["key"] for item in load_entries(settings.documents.user_profile) if item["status"] == "active")
+            manager.delete_entry("user_profile", active_key, now=now)
+
+            self._write(manager, self._stage1_with(self._candidate("用户喜欢猫", "我喜欢猫")), batch_id="batch-3", date="2026-04-03", texts=["记住，我喜欢猫。"])
+
+            entries = load_entries(settings.documents.user_profile)
+            self.assertEqual(len(entries), 1)
+            self.assertEqual(entries[0]["status"], "active")
+            self.assertEqual(entries[0]["content"], "用户喜欢猫")
+            self.assertEqual(entries[0]["superseded_by"], "")
 
 
 if __name__ == "__main__":

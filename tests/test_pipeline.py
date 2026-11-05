@@ -16,19 +16,23 @@ from zoneinfo import ZoneInfo
 
 from PIL import Image
 
+from dropline.alerts import ALERT_KIND_FAILURES, ALERT_KIND_QUARANTINE, last_alert_at_key
 from dropline.config import current_character_name
 from dropline.documents import load_entries, load_json_file, write_json_file
 from dropline.letter_plan import LetterPlan, choose_letter_plan
+from dropline.mail import compose_email
 from dropline.memory import MemoryManager
 from dropline.memory_policy import memory_policy_text, timeline_policy_text
 from dropline.llm_contracts import STAGE1_TASK, build_stage2_task
 from dropline.models import CandidateMemory, GeneratedImage, ModelValidationError, NormalizedInboundMessage, RawInboundMessage, Stage1Result, Stage2Result, TimelineAdvance, TimelineUpdateSuggestion
-from dropline.pipeline import PipelineDependencies, PipelineService, RunContext, _prepare_batch_images
-from dropline.storage import StateStore
+from dropline.pipeline import LOCK_ERROR_STAGE, PipelineDependencies, PipelineService, RunContext, _prepare_batch_images
+from dropline.storage import RUNS_TODAY_KEY, StateStore
 
-from tests.helpers import create_test_repo, load_test_settings
+from tests.helpers import create_test_repo, load_test_settings, mark_consumed
 
 
+FAILURES_ALERT_KEY = last_alert_at_key(ALERT_KIND_FAILURES)
+QUARANTINE_ALERT_KEY = last_alert_at_key(ALERT_KIND_QUARANTINE)
 PNG_BYTES = base64.b64decode(
     "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Y9lJawAAAAASUVORK5CYII="
 )
@@ -47,8 +51,9 @@ LONG_BODY = (
 
 
 class FakeInboundClient:
-    def __init__(self, messages: list[RawInboundMessage]) -> None:
+    def __init__(self, messages: list[RawInboundMessage], *, uidvalidity: int = 0) -> None:
         self.messages = messages
+        self.uidvalidity = uidvalidity
         self.calls: list[dict] = []
 
     def fetch_since(
@@ -57,7 +62,7 @@ class FakeInboundClient:
         limit: int,
         allowlist_senders: tuple[str, ...] = (),
         received_since=None,
-    ) -> tuple[list[RawInboundMessage], int]:
+    ) -> tuple[list[RawInboundMessage], int, int]:
         self.calls.append(
             {
                 "since_uid": since_uid,
@@ -66,10 +71,11 @@ class FakeInboundClient:
                 "received_since": received_since,
             }
         )
-        filtered = [item for item in self.messages if item.imap_uid > since_uid]
-        selected = filtered[:limit] if limit > 0 else filtered
-        highest_seen_uid = max((item.imap_uid for item in filtered), default=0)
-        return selected, highest_seen_uid
+        # Deliberately no "> since_uid" pre-filter: the fake behaves like a server that hands back
+        # everything it has, so the pipeline must prove it never re-processes an already-stored letter.
+        selected = self.messages[:limit] if limit > 0 else list(self.messages)
+        highest_seen_uid = max((item.imap_uid for item in self.messages), default=0)
+        return selected, highest_seen_uid, self.uidvalidity
 
 
 class FakeOutboundClient:
@@ -137,6 +143,16 @@ class FailingCharacterMemoryManager(MemoryManager):
         raise RuntimeError("character memory write failed")
 
 
+class FailingUserMemoryManager(MemoryManager):
+    def write_user_side(self, **kwargs: object) -> None:
+        raise RuntimeError("user memory write failed")
+
+
+class InvalidCharacterMemoryManager(MemoryManager):
+    def write_character_side(self, **kwargs: object) -> None:
+        raise ModelValidationError("character memory output is invalid")
+
+
 class FailingOutboundRecordStore(StateStore):
     def __init__(self, settings) -> None:
         super().__init__(settings)
@@ -167,6 +183,7 @@ Message-ID: <msg-1@example.com>
 Content-Type: text/plain; charset="utf-8"
 
 今天写了一天作业，有点累。
+请记住我喜欢夜跑。
 """.encode("utf-8")
 
 
@@ -174,17 +191,18 @@ def build_raw_email(
     *,
     uid: int,
     from_email: str,
-    message_id: str,
+    message_id: str | None,
     date_header: str = "Tue, 31 Mar 2026 21:42:10 +0800",
+    body: str | None = None,
 ) -> RawInboundMessage:
+    message_id_header = f"Message-ID: <{message_id}>\n" if message_id is not None else ""
     raw = f"""From: Sender <{from_email}>
 To: keqing@example.com
 Subject: test-{uid}
 Date: {date_header}
-Message-ID: <{message_id}>
-Content-Type: text/plain; charset="utf-8"
+{message_id_header}Content-Type: text/plain; charset="utf-8"
 
-测试邮件 {uid}
+{body if body is not None else f"测试邮件 {uid}"}
 """.encode("utf-8")
     return RawInboundMessage(imap_uid=uid, raw_bytes=raw)
 
@@ -220,10 +238,61 @@ def _set_text_providers(root: Path, stage1: str, stage2: str) -> None:
     )
 
 
+def build_raw_email_with_attachments(*, uid: int, message_id: str) -> RawInboundMessage:
+    message = EmailMessage()
+    message["From"] = "Sender <user@example.com>"
+    message["To"] = "keqing@example.com"
+    message["Subject"] = f"files-{uid}"
+    message["Date"] = "Tue, 31 Mar 2026 21:42:10 +0800"
+    message["Message-ID"] = f"<{message_id}>"
+    message.set_content(f"带附件的测试邮件 {uid}")
+    message.add_alternative(f"<p>带附件的测试邮件 {uid}</p>", subtype="html")
+    message.add_attachment(b"%PDF-1.4", maintype="application", subtype="pdf", filename="notes.pdf")
+    message.add_attachment(b"PNG!", maintype="image", subtype="png", filename="photo.png", disposition="inline")
+    return RawInboundMessage(imap_uid=uid, raw_bytes=message.as_bytes())
+
+
+def _count_inbound_rows(store: StateStore) -> int:
+    with store._connect() as conn:
+        return int(conn.execute("SELECT COUNT(*) FROM inbound_messages").fetchone()[0])
+
+
 def _set_config_language(root: Path, language: str) -> None:
     config_path = root / "config.yaml"
     config_text = config_path.read_text(encoding="utf-8")
     config_path.write_text(config_text.replace('language: "简体中文"', f'language: "{language}"'), encoding="utf-8")
+
+
+def _replace_config_text(root: Path, old: str, new: str) -> None:
+    config_path = root / "config.yaml"
+    config_text = config_path.read_text(encoding="utf-8")
+    if old not in config_text:
+        raise AssertionError(f"config snippet not found: {old!r}")
+    config_path.write_text(config_text.replace(old, new, 1), encoding="utf-8")
+
+
+def _set_image_on_failure(root: Path, value: str) -> None:
+    _replace_config_text(
+        root,
+        '    provider: "openai"\n\nopenai:',
+        f'    provider: "openai"\n    on_failure: "{value}"\n\nopenai:',
+    )
+
+
+def _set_max_batch_attempts(root: Path, value: int) -> None:
+    _replace_config_text(root, "  check_every_minutes: 10\n", f"  check_every_minutes: 10\n  max_batch_attempts: {value}\n")
+
+
+def _disable_alerts(root: Path) -> None:
+    _replace_config_text(
+        root,
+        '  primary_user_recipient: "user@example.com"\n',
+        '  primary_user_recipient: "user@example.com"\n  alerts:\n    enabled: false\n',
+    )
+
+
+def _attachment_maintypes(message: EmailMessage) -> list[str]:
+    return [part.get_content_maintype() for part in message.walk() if part.get_content_disposition() == "attachment"]
 
 
 class PipelineTests(unittest.TestCase):
@@ -371,7 +440,7 @@ class PipelineTests(unittest.TestCase):
             self.assertEqual(len(normalized_inbound_messages), 1)
             self.assertEqual(normalized_inbound_messages[0]["message_id"], "<msg-1@example.com>")
             self.assertEqual(normalized_inbound_messages[0]["from"], "user@example.com")
-            self.assertEqual(normalized_inbound_messages[0]["body_text"], "今天写了一天作业，有点累。")
+            self.assertEqual(normalized_inbound_messages[0]["body_text"], "今天写了一天作业，有点累。\n请记住我喜欢夜跑。")
             self.assertTrue((run_dir / "outbox_raw.eml").exists())
             self.assertTrue((run_dir / "stage1.json").exists())
             self.assertTrue((run_dir / "stage2.json").exists())
@@ -481,7 +550,7 @@ class PipelineTests(unittest.TestCase):
             received_at="", body_text="", body_html_present=False, attachments=[],
         )
 
-        images = _prepare_batch_images([message], {raw.imap_uid: raw.raw_bytes})
+        images = _prepare_batch_images([message], {(0, raw.imap_uid): raw.raw_bytes})
 
         self.assertEqual([image.filename for image in images], ["x.heic", "0.jpg", "1.jpg", "2.jpg", "3.jpg", "4.jpg"])
         self.assertEqual([image.index for image in images], [1, 2, 3, 4, 5, 6])
@@ -651,6 +720,27 @@ class PipelineTests(unittest.TestCase):
                 pipeline.settings.documents.character_episode_dir / "2026-03-31.json", default=[],
             )[0]["episode"]
             self.assertEqual((episode["letter_kind"], episode["author"]), ("cast_letter", "甘雨"))
+
+    def test_recovery_consumes_the_batch_in_its_uidvalidity_epoch(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            root = Path(tmp_dir)
+            create_test_repo(root)
+            pipeline, store, outbound = self._build_pipeline(root)
+            pipeline.dependencies.inbound_client = FakeInboundClient(
+                [RawInboundMessage(imap_uid=1, raw_bytes=RAW_EMAIL)], uidvalidity=200,
+            )
+            pipeline.dependencies.memory_manager = FailingCharacterMemoryManager(pipeline.settings)
+            with patch("dropline.pipeline.now_in_timezone", return_value=self.fixed_now):
+                self.assertFalse(pipeline.run_once().success)
+
+            pipeline.dependencies.memory_manager = MemoryManager(pipeline.settings)
+            with patch("dropline.pipeline.now_in_timezone", return_value=self.fixed_now + timedelta(minutes=1)):
+                recovered = pipeline.run_once()
+
+            self.assertTrue(recovered.success, recovered.message)
+            self.assertEqual(len(outbound.sent_messages), 1)
+            self.assertEqual(store.list_unconsumed_inbound(), [])
+            self.assertIsNotNone(store.get_inbound_message(1, uidvalidity=200).consumed_batch_id)
 
     def test_stage2_payload_includes_recent_scene_cards_for_image_diversity(self) -> None:
         with tempfile.TemporaryDirectory() as tmp_dir:
@@ -1121,6 +1211,291 @@ class PipelineTests(unittest.TestCase):
             self.assertEqual(store.get_last_consumed_imap_uid(), 2)
             self.assertEqual(store.list_unconsumed_inbound(), [])
 
+    def test_uidvalidity_change_resets_seen_cursor_and_rescans_without_replying_twice(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            root = Path(tmp_dir)
+            create_test_repo(root)
+            pipeline, store, outbound_client = self._build_pipeline(root)
+            pipeline.dependencies.inbound_client = FakeInboundClient(
+                [build_raw_email(uid=5, from_email="user@example.com", message_id="first@example.com")],
+                uidvalidity=100,
+            )
+
+            with patch("dropline.pipeline.now_in_timezone", return_value=self.fixed_now):
+                first_outcome = pipeline.run_once()
+
+            self.assertTrue(first_outcome.success)
+            self.assertEqual(first_outcome.mode, "reply")
+            self.assertEqual(store.get_last_seen_imap_uid(), 5)
+            self.assertEqual(store.get_imap_uidvalidity(), 100)
+
+            # The mailbox was rebuilt: the answered letter now carries UID 1 and a new letter UID 2.
+            rebuilt_client = FakeInboundClient(
+                [
+                    build_raw_email(uid=1, from_email="user@example.com", message_id="first@example.com"),
+                    build_raw_email(uid=2, from_email="user@example.com", message_id="second@example.com"),
+                ],
+                uidvalidity=200,
+            )
+            pipeline.dependencies.inbound_client = rebuilt_client
+            second_now = self.fixed_now + timedelta(days=1)
+            with patch("dropline.pipeline.now_in_timezone", return_value=second_now), self.assertLogs(
+                "dropline.pipeline", level="ERROR"
+            ) as logs:
+                second_outcome = pipeline.run_once()
+
+            self.assertTrue(second_outcome.success)
+            self.assertEqual(second_outcome.mode, "reply")
+            self.assertTrue(any("UIDVALIDITY changed from 100 to 200" in line for line in logs.output))
+            self.assertEqual([call["since_uid"] for call in rebuilt_client.calls], [5, 0])
+            self.assertIsNone(rebuilt_client.calls[0]["received_since"])
+            self.assertEqual(rebuilt_client.calls[1]["received_since"], (self.fixed_now - timedelta(days=1)).date())
+            self.assertEqual(store.get_imap_uidvalidity(), 200)
+            self.assertEqual(store.get_last_seen_imap_uid(), 2)
+            inbound_payload = pipeline.dependencies.ai_client.stage1_payloads[-1]["inbound_messages"]
+            self.assertEqual([item["message_id"] for item in inbound_payload], ["<second@example.com>"])
+            self.assertEqual([item["uidvalidity"] for item in inbound_payload], [200])
+            self.assertEqual(len(outbound_client.sent_messages), 2)
+            self.assertEqual(store.list_unconsumed_inbound(), [])
+            self.assertEqual(_count_inbound_rows(store), 2)
+
+    def test_unknown_uidvalidity_keeps_cursor_and_recorded_epoch(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            root = Path(tmp_dir)
+            create_test_repo(root)
+            pipeline, store, _ = self._build_pipeline(root)
+            pipeline.dependencies.inbound_client = FakeInboundClient(
+                [build_raw_email(uid=5, from_email="user@example.com", message_id="first@example.com")],
+                uidvalidity=100,
+            )
+
+            with patch("dropline.pipeline.now_in_timezone", return_value=self.fixed_now):
+                self.assertTrue(pipeline.run_once().success)
+
+            silent_client = FakeInboundClient([], uidvalidity=0)
+            pipeline.dependencies.inbound_client = silent_client
+            with patch(
+                "dropline.pipeline.now_in_timezone", return_value=self.fixed_now + timedelta(minutes=5)
+            ), self.assertNoLogs("dropline.pipeline", level="ERROR"):
+                outcome = pipeline.run_once()
+
+            self.assertTrue(outcome.success)
+            self.assertEqual([call["since_uid"] for call in silent_client.calls], [5])
+            self.assertEqual(store.get_imap_uidvalidity(), 100)
+            self.assertEqual(store.get_last_seen_imap_uid(), 5)
+
+    def test_first_recorded_uidvalidity_keeps_the_cursor_of_an_upgraded_database(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            root = Path(tmp_dir)
+            create_test_repo(root)
+            pipeline, store, _ = self._build_pipeline(root)
+            store.set_last_seen_imap_uid(5)
+            self.assertEqual(store.get_imap_uidvalidity(), 0)
+            inbound_client = FakeInboundClient(
+                [build_raw_email(uid=6, from_email="user@example.com", message_id="after-upgrade@example.com")],
+                uidvalidity=777,
+            )
+            pipeline.dependencies.inbound_client = inbound_client
+
+            with patch("dropline.pipeline.now_in_timezone", return_value=self.fixed_now), self.assertNoLogs(
+                "dropline.pipeline", level="ERROR"
+            ):
+                outcome = pipeline.run_once()
+
+            self.assertTrue(outcome.success)
+            self.assertEqual([call["since_uid"] for call in inbound_client.calls], [5])
+            self.assertEqual(store.get_last_seen_imap_uid(), 6)
+            self.assertEqual(store.get_imap_uidvalidity(), 777)
+
+    def test_server_returning_already_processed_uid_does_not_reprocess_it(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            root = Path(tmp_dir)
+            create_test_repo(root)
+            pipeline, store, outbound_client = self._build_pipeline(root)
+            inbound_client = pipeline.dependencies.inbound_client
+
+            with patch("dropline.pipeline.now_in_timezone", return_value=self.fixed_now):
+                first_outcome = pipeline.run_once()
+
+            self.assertTrue(first_outcome.success)
+            self.assertEqual(first_outcome.mode, "reply")
+            self.assertEqual(store.get_last_seen_imap_uid(), 1)
+
+            # The fake keeps handing back UID 1 (like a server answering "UID 2:*" with the highest UID).
+            second_now = self.fixed_now + timedelta(minutes=5)
+            with patch("dropline.pipeline.now_in_timezone", return_value=second_now), self.assertLogs(
+                "dropline.pipeline", level="INFO"
+            ) as logs:
+                second_outcome = pipeline.run_once(respect_cadence=False)
+
+            self.assertTrue(second_outcome.success)
+            self.assertEqual(second_outcome.mode, "initiative")
+            self.assertEqual(inbound_client.calls[1]["since_uid"], 1)
+            self.assertTrue(any("Message-ID is already stored" in line for line in logs.output))
+            self.assertEqual(pipeline.dependencies.ai_client.stage1_payloads[1]["inbound_messages"], [])
+            self.assertEqual(_count_inbound_rows(store), 1)
+            self.assertEqual(store.list_unconsumed_inbound(), [])
+            second_run_dir = pipeline.settings.documents.session_archive_dir / "2026-03-31" / second_outcome.run_id
+            self.assertFalse((second_run_dir / "inbox_raw").exists())
+            self.assertEqual(len(outbound_client.sent_messages), 2)
+
+    def test_message_moved_back_to_inbox_with_new_uid_is_not_replied_again(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            root = Path(tmp_dir)
+            create_test_repo(root)
+            pipeline, store, outbound_client = self._build_pipeline(root)
+
+            with patch("dropline.pipeline.now_in_timezone", return_value=self.fixed_now):
+                self.assertTrue(pipeline.run_once().success)
+
+            pipeline.dependencies.inbound_client = FakeInboundClient([RawInboundMessage(imap_uid=9, raw_bytes=RAW_EMAIL)])
+            with patch("dropline.pipeline.now_in_timezone", return_value=self.fixed_now + timedelta(minutes=5)):
+                outcome = pipeline.run_once(respect_cadence=False)
+
+            self.assertTrue(outcome.success)
+            self.assertEqual(outcome.mode, "initiative")
+            self.assertEqual(store.get_last_seen_imap_uid(), 9)
+            self.assertEqual(store.get_last_consumed_imap_uid(), 1)
+            self.assertEqual(_count_inbound_rows(store), 1)
+            self.assertEqual(len(outbound_client.sent_messages), 2)
+
+    def test_character_paragraphs_quoted_without_markers_are_stripped_from_inbound(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            root = Path(tmp_dir)
+            create_test_repo(root)
+            pipeline, store, _ = self._build_pipeline(root)
+
+            with patch("dropline.pipeline.now_in_timezone", return_value=self.fixed_now):
+                self.assertTrue(pipeline.run_once().success)
+
+            quoted_reply = build_raw_email(
+                uid=2,
+                from_email="user@example.com",
+                message_id="quoted@example.com",
+                body="我看完了，谢谢你。\n\n" + LONG_BODY + "\n\n下周再写。",
+            )
+            pipeline.dependencies.inbound_client = FakeInboundClient([quoted_reply])
+            with patch(
+                "dropline.pipeline.now_in_timezone", return_value=self.fixed_now + timedelta(hours=1)
+            ), self.assertLogs("dropline.pipeline", level="INFO") as logs:
+                outcome = pipeline.run_once()
+
+            self.assertTrue(outcome.success)
+            self.assertEqual(outcome.mode, "reply")
+            self.assertTrue(any("quoted verbatim" in line for line in logs.output))
+            inbound_payload = pipeline.dependencies.ai_client.stage1_payloads[-1]["inbound_messages"]
+            self.assertEqual([item["body_text"] for item in inbound_payload], ["我看完了，谢谢你。\n\n下周再写。"])
+            with store._connect() as conn:
+                stored_body = conn.execute("SELECT body_text FROM inbound_messages WHERE imap_uid = 2").fetchone()[0]
+            self.assertEqual(stored_body, "我看完了，谢谢你。\n\n下周再写。")
+
+    def test_quote_stripping_falls_back_to_archived_outbound_eml_when_stage2_is_missing(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            root = Path(tmp_dir)
+            create_test_repo(root)
+            pipeline, store, _ = self._build_pipeline(root)
+            letter = "角色写的第一段，用来验证能从归档邮件里恢复正文。\n\n第二段也足够长，可以当作已知文本来比对。"
+            archived = compose_email(
+                pipeline.settings,
+                subject="旧信",
+                body_text=letter,
+                image_path=None,
+                reply_to_message_id=None,
+                mode="initiative",
+            )
+            raw_path = pipeline.settings.documents.session_archive_dir / "old-letter.eml"
+            raw_path.parent.mkdir(parents=True, exist_ok=True)
+            raw_path.write_bytes(archived.as_bytes())
+            store.record_outbound_message(
+                message_id="<old-letter@example.com>",
+                sent_at=(self.fixed_now - timedelta(hours=1)).isoformat(),
+                to_email="user@example.com",
+                subject="旧信",
+                raw_path=raw_path,
+                image_path=None,
+                run_id="run-without-stage2",
+                batch_id="batch-old-letter",
+            )
+            pipeline.dependencies.inbound_client = FakeInboundClient(
+                [
+                    build_raw_email(
+                        uid=2,
+                        from_email="user@example.com",
+                        message_id="quoted-eml@example.com",
+                        body="收到。\n\n角色写的第一段，用来验证能从归档邮件里恢复正文。\n\n我这边一切都好。",
+                    )
+                ]
+            )
+
+            with patch("dropline.pipeline.now_in_timezone", return_value=self.fixed_now):
+                outcome = pipeline.run_once()
+
+            self.assertTrue(outcome.success)
+            inbound_payload = pipeline.dependencies.ai_client.stage1_payloads[-1]["inbound_messages"]
+            self.assertEqual([item["body_text"] for item in inbound_payload], ["收到。\n\n我这边一切都好。"])
+
+    def test_retry_restores_attachment_metadata_and_html_flag_from_store(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            root = Path(tmp_dir)
+            create_test_repo(root)
+            pipeline, store, _ = self._build_pipeline(root, stage2_should_fail=True)
+            pipeline.dependencies.inbound_client = FakeInboundClient(
+                [build_raw_email_with_attachments(uid=3, message_id="files@example.com")]
+            )
+
+            with patch("dropline.pipeline.now_in_timezone", return_value=self.fixed_now):
+                first_outcome = pipeline.run_once()
+
+            self.assertFalse(first_outcome.success)
+            self.assertEqual(first_outcome.error_stage, "stage2")
+            first_payload = pipeline.dependencies.ai_client.stage1_payloads[0]["inbound_messages"][0]
+            self.assertTrue(first_payload["body_html_present"])
+            self.assertEqual(
+                first_payload["attachments"],
+                [
+                    {"filename": "notes.pdf", "content_type": "application/pdf", "size": 8, "inline": False},
+                    {"filename": "photo.png", "content_type": "image/png", "size": 4, "inline": True},
+                ],
+            )
+
+            retry_pipeline, _, _ = self._build_pipeline(root)
+            retry_pipeline.dependencies.state_store = store
+            retry_pipeline.dependencies.inbound_client = FakeInboundClient([])
+            with patch("dropline.pipeline.now_in_timezone", return_value=self.fixed_now + timedelta(minutes=5)):
+                retry_outcome = retry_pipeline.run_once()
+
+            self.assertTrue(retry_outcome.success)
+            self.assertEqual(retry_outcome.mode, "reply")
+            # The retry reuses the archived stage1.json, so Stage 1 is not called again; the message
+            # restored from the store (attachment metadata, HTML flag) must still reach Stage 2 unchanged.
+            self.assertEqual(retry_pipeline.dependencies.ai_client.stage1_payloads, [])
+            second_payload = retry_pipeline.dependencies.ai_client.stage2_payloads[0]["inbound_messages"][0]
+            self.assertEqual(second_payload, first_payload)
+
+    def test_retry_of_a_row_stored_before_attachments_json_reparses_the_archived_email(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            root = Path(tmp_dir)
+            create_test_repo(root)
+            pipeline, store, _ = self._build_pipeline(root, stage1_should_fail=True)
+            pipeline.dependencies.inbound_client = FakeInboundClient(
+                [build_raw_email_with_attachments(uid=3, message_id="files@example.com")]
+            )
+
+            with patch("dropline.pipeline.now_in_timezone", return_value=self.fixed_now):
+                self.assertEqual(pipeline.run_once().error_stage, "stage1")
+            # A row stored before the upgrade keeps the column default of attachments_json.
+            with store._connect() as conn:
+                conn.execute("UPDATE inbound_messages SET attachments_json = '[]' WHERE imap_uid = 3")
+
+            retry_pipeline, _, _ = self._build_pipeline(root)
+            retry_pipeline.dependencies.state_store = store
+            retry_pipeline.dependencies.inbound_client = FakeInboundClient([])
+            with patch("dropline.pipeline.now_in_timezone", return_value=self.fixed_now + timedelta(minutes=5)):
+                self.assertTrue(retry_pipeline.run_once().success)
+
+            retry_payload = retry_pipeline.dependencies.ai_client.stage1_payloads[0]["inbound_messages"][0]
+            self.assertEqual([item["filename"] for item in retry_payload["attachments"]], ["notes.pdf", "photo.png"])
+
     def test_missing_stage1_required_document_fails_before_ai_call(self) -> None:
         with tempfile.TemporaryDirectory() as tmp_dir:
             root = Path(tmp_dir)
@@ -1512,7 +1887,7 @@ class PipelineTests(unittest.TestCase):
             self.assertIn("initialize failed", outcome.message)
             self.assertEqual(pipeline.dependencies.ai_client.stage1_calls, 0)
 
-    def test_redelivered_message_id_consumes_new_uid_without_resending(self) -> None:
+    def test_redelivered_message_id_under_new_uid_is_skipped_without_resending(self) -> None:
         with tempfile.TemporaryDirectory() as tmp_dir:
             root = Path(tmp_dir)
             create_test_repo(root)
@@ -1526,9 +1901,11 @@ class PipelineTests(unittest.TestCase):
             with patch("dropline.pipeline.now_in_timezone", return_value=self.fixed_now + timedelta(minutes=1)):
                 second = pipeline.run_once()
             self.assertTrue(second.success, second.message)
+            self.assertTrue(second.skipped)
             self.assertEqual(len(outbound.sent_messages), 1)
             self.assertEqual(pipeline.dependencies.ai_client.stage1_calls, 1)
-            self.assertEqual(store.get_last_consumed_imap_uid(), 2)
+            self.assertEqual(store.get_last_seen_imap_uid(), 2)
+            self.assertEqual(store.get_last_consumed_imap_uid(), 1)
             self.assertEqual(store.count_unconsumed_inbound(), 0)
 
     def test_generation_or_send_failure_leaves_all_memory_unchanged(self) -> None:
@@ -1632,6 +2009,7 @@ class PipelineTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp_dir:
             root = Path(tmp_dir)
             create_test_repo(root)
+            _disable_alerts(root)  # the second failure would otherwise add an alert email to the outbox
             pipeline, store, outbound = self._build_pipeline(root, image_enabled=False)
             outbound.should_fail = True
             with patch("dropline.pipeline.now_in_timezone", return_value=self.fixed_now):
@@ -1786,6 +2164,19 @@ class PipelineTests(unittest.TestCase):
             self.assertEqual(outcome.mode, "reply")
             self.assertEqual(len(outbound.sent_messages), 1)
 
+    def test_cadence_skip_keeps_consecutive_failures(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            root = Path(tmp_dir)
+            create_test_repo(root)
+            pipeline, store, _ = self._build_silent_user_pipeline(root, new_mail=False)
+            store.record_run_failure(failed_at=(self.fixed_now - timedelta(days=1)).isoformat())
+            with patch("dropline.pipeline.now_in_timezone", return_value=self.fixed_now):
+                outcome = pipeline.run_once()
+
+            self.assertTrue(outcome.skipped)
+            # A skipped run generated and sent nothing, so it is no evidence that the failure cleared.
+            self.assertEqual(store.get_consecutive_failures(), 1)
+
     def test_stage2_payload_reports_letter_gaps_excluding_current_batch(self) -> None:
         for new_mail, mode in ((True, "reply"), (False, "initiative")):
             with self.subTest(mode=mode), tempfile.TemporaryDirectory() as tmp_dir:
@@ -1828,6 +2219,710 @@ class PipelineTests(unittest.TestCase):
             self.assertEqual(outcome.mode, "initiative")
             self.assertEqual(store.get_run(outcome.run_id).status, "success")
             self.assertEqual(len(outbound.sent_messages), 1)
+
+    def test_stage2_failure_records_attempt_and_failure_bookkeeping(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            root = Path(tmp_dir)
+            create_test_repo(root)
+            pipeline, store, outbound_client = self._build_pipeline(root, stage2_should_fail=True)
+
+            with patch("dropline.pipeline.now_in_timezone", return_value=self.fixed_now):
+                outcome = pipeline.run_once()
+
+            self.assertFalse(outcome.success)
+            self.assertEqual(outcome.error_stage, "stage2")
+            message = store.list_unconsumed_inbound()[0]
+            self.assertEqual(message.attempt_count, 1)
+            self.assertEqual(message.last_error, "stage2: stage2 network failure")
+            self.assertEqual(message.last_attempt_at, self.fixed_now.isoformat())
+            self.assertIsNone(message.quarantined_at)
+            self.assertEqual(store.get_consecutive_failures(), 1)
+            self.assertEqual(store.get_last_failed_at(), self.fixed_now.isoformat())
+            stored_run = store.get_run(outcome.run_id)
+            self.assertEqual(stored_run.status, "failed")
+            self.assertEqual(stored_run.error_message, "stage2 network failure")
+            self.assertEqual(outbound_client.sent_messages, [])
+            self.assertIsNone(store.get_kv(RUNS_TODAY_KEY))
+
+    def test_repeated_failures_quarantine_inbound_alert_and_fall_back_to_initiative(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            root = Path(tmp_dir)
+            create_test_repo(root)
+            pipeline, store, outbound_client = self._build_pipeline(root, stage2_should_fail=True)
+            ai_client = pipeline.dependencies.ai_client
+
+            for day in range(3):
+                with patch("dropline.pipeline.now_in_timezone", return_value=self.fixed_now + timedelta(days=day)):
+                    outcome = pipeline.run_once()
+                self.assertFalse(outcome.success)
+                self.assertEqual(outcome.mode, "reply")
+
+            self.assertEqual(store.list_unconsumed_inbound(), [])
+            quarantined = store.list_quarantined_inbound()
+            self.assertEqual([item.imap_uid for item in quarantined], [1])
+            self.assertEqual(quarantined[0].attempt_count, 3)
+            self.assertEqual(quarantined[0].quarantined_at, (self.fixed_now + timedelta(days=2)).isoformat())
+            self.assertEqual(store.get_consecutive_failures(), 3)
+            # Day 1 reuses the stage1.json written on day 0; on day 2 that file is 48 hours old.
+            self.assertEqual(ai_client.stage1_calls, 2)
+            self.assertEqual(ai_client.stage2_calls, 3)
+            self.assertEqual(
+                [item["Subject"] for item in outbound_client.sent_messages],
+                ["[dropline] 已连续失败 2 次（阶段 stage2）", "[dropline] 来信已被隔离：uid 1（阶段 stage2）"],
+            )
+            for alert in outbound_client.sent_messages:
+                self.assertEqual(alert["From"], "dropline <character@example.com>")
+                self.assertEqual(alert["To"], "user@example.com")
+                self.assertIn("系统通知，不是角色来信", alert.get_content())
+            self.assertIn("已隔离的来信 UID：1", outbound_client.sent_messages[1].get_content())
+            self.assertEqual(store.get_kv(FAILURES_ALERT_KEY), (self.fixed_now + timedelta(days=1)).isoformat())
+            self.assertEqual(store.get_kv(QUARANTINE_ALERT_KEY), (self.fixed_now + timedelta(days=2)).isoformat())
+
+            ai_client.stage2_should_fail = False
+            with patch("dropline.pipeline.now_in_timezone", return_value=self.fixed_now + timedelta(days=3)):
+                recovered = pipeline.run_once()
+
+            self.assertTrue(recovered.success)
+            self.assertEqual(recovered.mode, "initiative")
+            self.assertEqual(recovered.batch_id, "initiative-2026-04-03")
+            self.assertEqual(len(outbound_client.sent_messages), 3)
+            self.assertNotIn("[dropline]", outbound_client.sent_messages[2]["Subject"])
+            self.assertEqual(store.get_consecutive_failures(), 0)
+            self.assertIsNone(store.get_last_failed_at())
+            self.assertEqual([item.imap_uid for item in store.list_quarantined_inbound()], [1])
+
+    def test_validation_failures_quarantine_after_two_attempts(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            root = Path(tmp_dir)
+            create_test_repo(root)
+            pipeline, store, outbound_client = self._build_pipeline(root, scene_card_location="")
+
+            with patch("dropline.pipeline.now_in_timezone", return_value=self.fixed_now):
+                first = pipeline.run_once()
+            with patch("dropline.pipeline.now_in_timezone", return_value=self.fixed_now + timedelta(hours=1)):
+                second = pipeline.run_once()
+
+            self.assertEqual(first.error_stage, "validation")
+            self.assertEqual(second.error_stage, "validation")
+            self.assertEqual(store.list_unconsumed_inbound(), [])
+            quarantined = store.list_quarantined_inbound()
+            self.assertEqual([item.imap_uid for item in quarantined], [1])
+            self.assertEqual(quarantined[0].attempt_count, 2)
+            self.assertTrue(quarantined[0].last_error.startswith("validation: "))
+            self.assertEqual(pipeline.dependencies.ai_client.stage1_calls, 1)
+            self.assertEqual(
+                [item["Subject"] for item in outbound_client.sent_messages],
+                ["[dropline] 来信已被隔离：uid 1（阶段 validation）"],
+            )
+
+    def test_max_batch_attempts_config_controls_quarantine_threshold(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            root = Path(tmp_dir)
+            create_test_repo(root)
+            _set_max_batch_attempts(root, 1)
+            pipeline, store, _outbound_client = self._build_pipeline(root, stage2_should_fail=True)
+            self.assertEqual(pipeline.settings.schedule.max_batch_attempts, 1)
+
+            with patch("dropline.pipeline.now_in_timezone", return_value=self.fixed_now):
+                outcome = pipeline.run_once()
+
+            self.assertFalse(outcome.success)
+            self.assertEqual([item.imap_uid for item in store.list_quarantined_inbound()], [1])
+            self.assertEqual(store.list_unconsumed_inbound(), [])
+
+    def test_smtp_failure_does_not_count_against_inbound_batch(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            root = Path(tmp_dir)
+            create_test_repo(root)
+            pipeline, store, _outbound_client = self._build_pipeline(root)
+            pipeline.dependencies.outbound_client = FakeOutboundClient(should_fail=True)
+
+            with patch("dropline.pipeline.now_in_timezone", return_value=self.fixed_now):
+                outcome = pipeline.run_once()
+
+            self.assertFalse(outcome.success)
+            self.assertEqual(outcome.error_stage, "smtp")
+            message = store.list_unconsumed_inbound()[0]
+            self.assertEqual(message.attempt_count, 0)
+            self.assertIsNone(message.last_error)
+            self.assertEqual(store.get_consecutive_failures(), 1)
+
+    def test_alerts_disabled_suppresses_failure_emails(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            root = Path(tmp_dir)
+            create_test_repo(root)
+            _disable_alerts(root)
+            pipeline, store, outbound_client = self._build_pipeline(root, stage2_should_fail=True)
+            self.assertFalse(pipeline.settings.mail.alerts.enabled)
+
+            for day in range(3):
+                with patch("dropline.pipeline.now_in_timezone", return_value=self.fixed_now + timedelta(days=day)):
+                    pipeline.run_once()
+
+            self.assertEqual([item.imap_uid for item in store.list_quarantined_inbound()], [1])
+            self.assertEqual(outbound_client.sent_messages, [])
+            self.assertIsNone(store.get_kv(FAILURES_ALERT_KEY))
+            self.assertIsNone(store.get_kv(QUARANTINE_ALERT_KEY))
+
+    def test_retry_reuses_archived_stage2_after_image_failure(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            root = Path(tmp_dir)
+            create_test_repo(root)
+            failing_pipeline, store, outbound_client = self._build_pipeline(
+                root, image_should_fail=True, letter_plan=LetterPlan("enclosure"),
+            )
+
+            with patch("dropline.pipeline.now_in_timezone", return_value=self.fixed_now):
+                first_outcome = failing_pipeline.run_once()
+
+            self.assertFalse(first_outcome.success)
+            self.assertEqual(first_outcome.error_stage, "image")
+            failed_run = store.get_run(first_outcome.run_id)
+            self.assertTrue(failed_run.stage1_path.endswith("stage1.json"))
+            self.assertTrue(failed_run.stage2_path.endswith("stage2.json"))
+
+            retry_pipeline, _, _ = self._build_pipeline(root, stage1_should_fail=True, stage2_should_fail=True)
+            retry_pipeline.dependencies.state_store = store
+            retry_pipeline.dependencies.outbound_client = outbound_client
+            retry_ai_client = retry_pipeline.dependencies.ai_client
+
+            with patch(
+                "dropline.pipeline.now_in_timezone",
+                return_value=self.fixed_now + timedelta(minutes=5),
+            ), self.assertLogs("dropline.pipeline", level="INFO") as captured:
+                retry_outcome = retry_pipeline.run_once()
+
+            self.assertTrue(retry_outcome.success)
+            self.assertEqual(retry_outcome.batch_id, first_outcome.batch_id)
+            self.assertTrue(retry_outcome.image_generated)
+            self.assertEqual(retry_ai_client.stage1_calls, 0)
+            self.assertEqual(retry_ai_client.stage2_calls, 0)
+            self.assertEqual(retry_ai_client.image_calls, 1)
+            self.assertEqual(len(outbound_client.sent_messages), 1)
+            self.assertEqual(_attachment_maintypes(outbound_client.sent_messages[0]), ["image"])
+            retry_run = store.get_run(retry_outcome.run_id)
+            self.assertEqual(retry_run.stage1_path, failed_run.stage1_path)
+            self.assertEqual(retry_run.stage2_path, failed_run.stage2_path)
+            self.assertEqual(store.list_unconsumed_inbound(include_quarantined=True), [])
+            self.assertEqual(store.get_consecutive_failures(), 0)
+            user_episode_entries = load_json_file(
+                retry_pipeline.settings.documents.user_episode_dir / "2026-03-31.json",
+                default=[],
+            )
+            character_episode_entries = load_json_file(
+                retry_pipeline.settings.documents.character_episode_dir / "2026-03-31.json",
+                default=[],
+            )
+            self.assertEqual(len(user_episode_entries), 1)
+            self.assertEqual(len(character_episode_entries), 1)
+            self.assertEqual(character_episode_entries[0]["episode"]["letter_kind"], "enclosure")
+            output = "\n".join(captured.output)
+            self.assertIn("Reusing archived Stage 1 and Stage 2 output from failed run", output)
+            self.assertIn(f"reused_run_id={first_outcome.run_id}", output)
+
+    def test_retry_reuses_archived_stage1_and_reruns_stage2_without_duplicate_user_memory(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            root = Path(tmp_dir)
+            create_test_repo(root)
+            failing_pipeline, store, outbound_client = self._build_pipeline(root, stage2_should_fail=True)
+
+            with patch("dropline.pipeline.now_in_timezone", return_value=self.fixed_now):
+                first_outcome = failing_pipeline.run_once()
+
+            self.assertEqual(first_outcome.error_stage, "stage2")
+            self.assertIsNone(store.get_run(first_outcome.run_id).stage2_path)
+
+            retry_pipeline, _, _ = self._build_pipeline(root, stage1_should_fail=True)
+            retry_pipeline.dependencies.state_store = store
+            retry_pipeline.dependencies.outbound_client = outbound_client
+            retry_ai_client = retry_pipeline.dependencies.ai_client
+
+            with patch(
+                "dropline.pipeline.now_in_timezone",
+                return_value=self.fixed_now + timedelta(minutes=5),
+            ), self.assertLogs("dropline.pipeline", level="INFO") as captured:
+                retry_outcome = retry_pipeline.run_once()
+
+            self.assertTrue(retry_outcome.success)
+            self.assertEqual(retry_ai_client.stage1_calls, 0)
+            self.assertEqual(retry_ai_client.stage2_calls, 1)
+            self.assertEqual(len(outbound_client.sent_messages), 1)
+            user_episode_entries = load_json_file(
+                retry_pipeline.settings.documents.user_episode_dir / "2026-03-31.json",
+                default=[],
+            )
+            self.assertEqual(len(user_episode_entries), 1)
+            retry_run = store.get_run(retry_outcome.run_id)
+            self.assertEqual(retry_run.stage1_path, store.get_run(first_outcome.run_id).stage1_path)
+            self.assertTrue(retry_run.stage2_path.endswith(f"{retry_outcome.run_id}/stage2.json"))
+            self.assertIn("Reusing archived Stage 1 output from failed run", "\n".join(captured.output))
+
+    def test_user_memory_failure_after_send_is_resumed_without_new_model_calls(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            root = Path(tmp_dir)
+            create_test_repo(root)
+            failing_pipeline, store, outbound_client = self._build_pipeline(root)
+            failing_pipeline.dependencies.memory_manager = FailingUserMemoryManager(failing_pipeline.settings)
+
+            with patch("dropline.pipeline.now_in_timezone", return_value=self.fixed_now):
+                first_outcome = failing_pipeline.run_once()
+
+            self.assertFalse(first_outcome.success)
+            self.assertEqual(first_outcome.error_stage, "pipeline")
+            self.assertEqual(len(outbound_client.sent_messages), 1)
+
+            retry_pipeline, _, _ = self._build_pipeline(root)
+            retry_pipeline.dependencies.state_store = store
+            retry_pipeline.dependencies.outbound_client = outbound_client
+
+            with patch("dropline.pipeline.now_in_timezone", return_value=self.fixed_now + timedelta(minutes=5)):
+                retry_outcome = retry_pipeline.run_once()
+
+            self.assertTrue(retry_outcome.success, retry_outcome.message)
+            self.assertEqual(retry_pipeline.dependencies.ai_client.stage1_calls, 0)
+            self.assertEqual(retry_pipeline.dependencies.ai_client.stage2_calls, 0)
+            self.assertEqual(len(outbound_client.sent_messages), 1)
+            user_episode_entries = load_json_file(
+                retry_pipeline.settings.documents.user_episode_dir / "2026-03-31.json",
+                default=[],
+            )
+            self.assertEqual(len(user_episode_entries), 1)
+            self.assertIsNone(store.get_unfinished_outbound_message())
+
+    def test_retry_ignores_unparsable_archived_stage2(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            root = Path(tmp_dir)
+            create_test_repo(root)
+            failing_pipeline, store, outbound_client = self._build_pipeline(root, image_should_fail=True)
+
+            with patch("dropline.pipeline.now_in_timezone", return_value=self.fixed_now):
+                first_outcome = failing_pipeline.run_once()
+
+            Path(store.get_run(first_outcome.run_id).stage2_path).write_text("{not json", encoding="utf-8")
+            retry_pipeline, _, _ = self._build_pipeline(root, stage1_should_fail=True)
+            retry_pipeline.dependencies.state_store = store
+            retry_pipeline.dependencies.outbound_client = outbound_client
+
+            with patch(
+                "dropline.pipeline.now_in_timezone",
+                return_value=self.fixed_now + timedelta(minutes=5),
+            ), self.assertLogs("dropline.pipeline", level="WARNING") as captured:
+                retry_outcome = retry_pipeline.run_once()
+
+            self.assertTrue(retry_outcome.success)
+            self.assertEqual(retry_pipeline.dependencies.ai_client.stage1_calls, 0)
+            self.assertEqual(retry_pipeline.dependencies.ai_client.stage2_calls, 1)
+            self.assertIn("could not be read", "\n".join(captured.output))
+
+    def test_image_failure_with_text_only_fallback_sends_plain_email(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            root = Path(tmp_dir)
+            create_test_repo(root)
+            _set_image_on_failure(root, "text_only")
+            pipeline, store, outbound_client = self._build_pipeline(root, image_should_fail=True)
+            self.assertEqual(pipeline.settings.llm.image.on_failure, "text_only")
+
+            with patch(
+                "dropline.pipeline.now_in_timezone",
+                return_value=self.fixed_now,
+            ), self.assertLogs("dropline.pipeline", level="INFO") as captured:
+                outcome = pipeline.run_once()
+
+            self.assertTrue(outcome.success)
+            self.assertFalse(outcome.image_generated)
+            self.assertEqual(len(outbound_client.sent_messages), 1)
+            self.assertEqual(_attachment_maintypes(outbound_client.sent_messages[0]), [])
+            self.assertEqual(store.list_unconsumed_inbound(), [])
+            self.assertEqual(store.list_recent_assets(), [])
+            self.assertEqual(store.get_consecutive_failures(), 0)
+            run_dir = pipeline.settings.documents.session_archive_dir / "2026-03-31" / outcome.run_id
+            self.assertFalse((run_dir / "scene.png").exists())
+            image_failure = load_json_file(run_dir / "image_failure.json", default={})
+            self.assertEqual(image_failure["on_failure"], "text_only")
+            self.assertEqual(image_failure["error"], "image failure")
+            output = "\n".join(captured.output)
+            self.assertIn("WARNING:dropline.pipeline:", output)
+            self.assertIn("continuing with a text-only email", output)
+            self.assertIn("Image generation degraded to text-only email. image_degraded=True", output)
+            self.assertIn("Pipeline run succeeded.", output)
+            self.assertIn("image_generated=False, image_degraded=True", output)
+
+    def test_image_failure_with_default_abort_fails_the_run_without_counting_against_inbound(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            root = Path(tmp_dir)
+            create_test_repo(root)
+            _set_image_on_failure(root, "abort")
+            pipeline, store, outbound_client = self._build_pipeline(root, image_should_fail=True)
+
+            with patch("dropline.pipeline.now_in_timezone", return_value=self.fixed_now):
+                outcome = pipeline.run_once()
+
+            self.assertFalse(outcome.success)
+            self.assertEqual(outcome.error_stage, "image")
+            self.assertEqual(outbound_client.sent_messages, [])
+            # An image provider failure says nothing about the letter, so it never counts towards quarantine.
+            message = store.list_unconsumed_inbound()[0]
+            self.assertEqual(message.attempt_count, 0)
+            self.assertIsNone(message.last_error)
+            self.assertEqual(store.get_consecutive_failures(), 1)
+
+    def test_successful_run_resets_consecutive_failures(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            root = Path(tmp_dir)
+            create_test_repo(root)
+            pipeline, store, _outbound_client = self._build_pipeline(root)
+            store.record_run_failure(failed_at="2026-03-30T22:00:00-07:00")
+            store.record_run_failure(failed_at="2026-03-31T20:00:00-07:00")
+
+            with patch("dropline.pipeline.now_in_timezone", return_value=self.fixed_now):
+                outcome = pipeline.run_once()
+
+            self.assertTrue(outcome.success)
+            self.assertEqual(store.get_consecutive_failures(), 0)
+            self.assertIsNone(store.get_last_failed_at())
+            self.assertIsNone(store.get_kv(RUNS_TODAY_KEY))
+
+    def test_batch_whose_letter_is_already_sent_is_completed_and_resets_consecutive_failures(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            root = Path(tmp_dir)
+            create_test_repo(root)
+            pipeline, store, outbound_client = self._build_pipeline(root, stage2_should_fail=True)
+            with patch("dropline.pipeline.now_in_timezone", return_value=self.fixed_now):
+                failed = pipeline.run_once()
+            self.assertEqual(failed.error_stage, "stage2")
+            # The batch's letter is on record as sent, but the batch was never consumed.
+            raw_path = root / "archive" / "already-sent.eml"
+            raw_path.write_bytes(b"already sent")
+            store.record_outbound_message(
+                message_id="<already-sent@example.com>",
+                sent_at=self.fixed_now.isoformat(),
+                to_email="user@example.com",
+                subject="already sent",
+                raw_path=raw_path,
+                image_path=None,
+                run_id="legacy-run",
+                batch_id=failed.batch_id,
+            )
+            store.record_run_failure(failed_at=self.fixed_now.isoformat())
+
+            with patch("dropline.pipeline.now_in_timezone", return_value=self.fixed_now + timedelta(minutes=5)):
+                outcome = pipeline.run_once()
+
+            self.assertTrue(outcome.success)
+            self.assertEqual(outcome.outbound_message_id, "<already-sent@example.com>")
+            self.assertEqual(outbound_client.sent_messages, [])
+            self.assertEqual(store.list_unconsumed_inbound(), [])
+            self.assertEqual(store.get_consecutive_failures(), 0)
+
+    def test_reused_stage1_with_a_candidate_from_outside_the_batch_fails_validation_without_sending(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            root = Path(tmp_dir)
+            create_test_repo(root)
+            _disable_alerts(root)  # two consecutive failures would otherwise add an alert email to the outbox
+            pipeline, store, outbound_client = self._build_pipeline(root, stage2_should_fail=True)
+            with patch("dropline.pipeline.now_in_timezone", return_value=self.fixed_now):
+                failed = pipeline.run_once()
+            self.assertEqual(failed.error_stage, "stage2")
+            stage1_path = Path(store.get_run(failed.run_id).stage1_path)
+            payload = load_json_file(stage1_path, default=None)
+            payload["candidate_memories"] = [
+                CandidateMemory(
+                    content="用户喜欢夜跑", type="user_profile", confidence=0.9, durability="stable",
+                    evidence="请记住我喜欢夜跑。", source_message_id="<elsewhere@example.com>",
+                ).to_dict()
+            ]
+            write_json_file(stage1_path, payload)
+            pipeline.dependencies.ai_client.stage2_should_fail = False
+
+            with patch("dropline.pipeline.now_in_timezone", return_value=self.fixed_now + timedelta(minutes=5)):
+                outcome = pipeline.run_once()
+
+            self.assertFalse(outcome.success)
+            self.assertEqual(outcome.error_stage, "validation")
+            self.assertEqual(pipeline.dependencies.ai_client.stage1_calls, 1)
+            self.assertEqual(outbound_client.sent_messages, [])
+
+    def test_same_day_failures_send_both_failure_and_quarantine_alerts(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            root = Path(tmp_dir)
+            create_test_repo(root)
+            pipeline, store, outbound_client = self._build_pipeline(root, stage2_should_fail=True)
+
+            for attempt in range(3):
+                with patch(
+                    "dropline.pipeline.now_in_timezone",
+                    return_value=self.fixed_now + timedelta(minutes=10 * attempt),
+                ):
+                    outcome = pipeline.run_once()
+                self.assertFalse(outcome.success)
+
+            # Second failure: the threshold alert. Third failure: the quarantine alert, which the
+            # failure alert sent earlier the same day must not throttle.
+            self.assertEqual(
+                [item["Subject"] for item in outbound_client.sent_messages],
+                ["[dropline] 已连续失败 2 次（阶段 stage2）", "[dropline] 来信已被隔离：uid 1（阶段 stage2）"],
+            )
+            self.assertEqual([item.imap_uid for item in store.list_quarantined_inbound()], [1])
+            self.assertEqual(store.get_kv(FAILURES_ALERT_KEY), (self.fixed_now + timedelta(minutes=10)).isoformat())
+            self.assertEqual(store.get_kv(QUARANTINE_ALERT_KEY), (self.fixed_now + timedelta(minutes=20)).isoformat())
+
+    def test_attempt_bookkeeping_only_touches_the_batch_epoch(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            root = Path(tmp_dir)
+            create_test_repo(root)
+            pipeline, store, _ = self._build_pipeline(root, stage2_should_fail=True)
+            legacy_raw = root / "legacy.eml"
+            legacy_raw.write_bytes(b"legacy")
+            # An answered letter kept from before the mailbox was rebuilt shares UID 1 with the new letter.
+            store.upsert_inbound_message(
+                NormalizedInboundMessage(
+                    message_id="<legacy@example.com>",
+                    imap_uid=1,
+                    from_email="user@example.com",
+                    subject="legacy",
+                    received_at="2026-03-01T12:00:00+08:00",
+                    body_text="旧 epoch 的信。",
+                    body_html_present=False,
+                    attachments=[],
+                    uidvalidity=0,
+                ),
+                raw_path=legacy_raw,
+            )
+            mark_consumed(store, [(0, 1)], batch_id="batch-legacy")
+            pipeline.dependencies.inbound_client = FakeInboundClient(
+                [RawInboundMessage(imap_uid=1, raw_bytes=RAW_EMAIL)],
+                uidvalidity=200,
+            )
+
+            for attempt in range(3):
+                with patch(
+                    "dropline.pipeline.now_in_timezone",
+                    return_value=self.fixed_now + timedelta(minutes=10 * attempt),
+                ):
+                    outcome = pipeline.run_once()
+                self.assertEqual(outcome.error_stage, "stage2")
+
+            legacy = store.get_inbound_message(1, uidvalidity=0)
+            self.assertEqual((legacy.consumed_batch_id, legacy.attempt_count, legacy.quarantined_at), ("batch-legacy", 0, None))
+            self.assertEqual(
+                [(item.uidvalidity, item.imap_uid, item.attempt_count) for item in store.list_quarantined_inbound()],
+                [(200, 1, 3)],
+            )
+            requeued = store.requeue_inbound_message(1)
+            self.assertEqual((requeued.uidvalidity, requeued.imap_uid, requeued.attempt_count), (200, 1, 0))
+            self.assertEqual(store.get_inbound_message(1, uidvalidity=0).consumed_batch_id, "batch-legacy")
+
+    def test_post_send_failures_never_count_against_the_inbound_batch(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            root = Path(tmp_dir)
+            create_test_repo(root)
+            _disable_alerts(root)  # two consecutive failures would otherwise add an alert email to the outbox
+            pipeline, store, outbound_client = self._build_pipeline(root)
+            pipeline.dependencies.memory_manager = InvalidCharacterMemoryManager(pipeline.settings)
+
+            for attempt in range(2):
+                with patch(
+                    "dropline.pipeline.now_in_timezone", return_value=self.fixed_now + timedelta(minutes=5 * attempt),
+                ):
+                    outcome = pipeline.run_once()
+                self.assertFalse(outcome.success)
+                self.assertEqual(outcome.error_stage, "validation")
+
+            # The letter already went out: validation failures while committing it are not the mail's fault.
+            self.assertEqual(len(outbound_client.sent_messages), 1)
+            self.assertEqual(store.get_inbound_message(1).attempt_count, 0)
+            self.assertEqual(store.list_quarantined_inbound(), [])
+            self.assertIsNotNone(store.get_unfinished_outbound_message())
+            self.assertEqual(store.get_consecutive_failures(), 2)
+
+    def test_failure_after_inbox_pull_is_not_classified_as_imap(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            root = Path(tmp_dir)
+            create_test_repo(root)
+            pipeline, store, outbound_client = self._build_pipeline(root)
+
+            with patch("dropline.pipeline.now_in_timezone", return_value=self.fixed_now), patch.object(
+                store, "get_outbound_message_for_batch", side_effect=RuntimeError("db hiccup"),
+            ):
+                outcome = pipeline.run_once()
+
+            self.assertFalse(outcome.success)
+            self.assertEqual(outcome.error_stage, "pipeline")
+            self.assertEqual(store.get_run(outcome.run_id).error_stage, "pipeline")
+            self.assertEqual(outbound_client.sent_messages, [])
+
+    def test_lock_conflict_is_recorded_without_failure_bookkeeping(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            root = Path(tmp_dir)
+            create_test_repo(root)
+            pipeline, store, outbound_client = self._build_pipeline(root)
+
+            with store.acquire_lock(), patch(
+                "dropline.pipeline.now_in_timezone", return_value=self.fixed_now
+            ), self.assertLogs("dropline.pipeline", level="WARNING") as captured:
+                outcome = pipeline.run_once()
+
+            self.assertFalse(outcome.success)
+            self.assertEqual(outcome.error_stage, LOCK_ERROR_STAGE)
+            self.assertIn("already in progress", outcome.message)
+            stored_run = store.get_run(outcome.run_id)
+            self.assertEqual((stored_run.status, stored_run.error_stage), ("failed", "lock"))
+            self.assertIn("already in progress", stored_run.error_message)
+            # Nothing was attempted: no consecutive failure, no back-off timestamp, no alert.
+            self.assertEqual(store.get_consecutive_failures(), 0)
+            self.assertIsNone(store.get_last_failed_at())
+            self.assertEqual(pipeline.dependencies.ai_client.stage1_calls, 0)
+            self.assertEqual(outbound_client.sent_messages, [])
+            self.assertIsNone(store.get_kv(FAILURES_ALERT_KEY))
+            self.assertIn("Run skipped: Another pipeline run is already in progress.", "\n".join(captured.output))
+
+            with patch("dropline.pipeline.now_in_timezone", return_value=self.fixed_now + timedelta(minutes=5)):
+                recovered = pipeline.run_once()
+
+            self.assertTrue(recovered.success)
+            self.assertEqual(recovered.mode, "reply")
+
+    def test_retry_ignores_archived_output_of_a_failed_run_older_than_24_hours(self) -> None:
+        for age, expect_reuse in ((timedelta(hours=23), True), (timedelta(hours=24, minutes=1), False)):
+            with self.subTest(age=age), tempfile.TemporaryDirectory() as tmp_dir:
+                root = Path(tmp_dir)
+                create_test_repo(root)
+                failing_pipeline, store, outbound_client = self._build_pipeline(root, image_should_fail=True)
+
+                with patch("dropline.pipeline.now_in_timezone", return_value=self.fixed_now):
+                    first_outcome = failing_pipeline.run_once()
+
+                self.assertEqual(first_outcome.error_stage, "image")
+                retry_pipeline, _, _ = self._build_pipeline(root)
+                retry_pipeline.dependencies.state_store = store
+                retry_pipeline.dependencies.outbound_client = outbound_client
+                retry_ai_client = retry_pipeline.dependencies.ai_client
+
+                with patch(
+                    "dropline.pipeline.now_in_timezone", return_value=self.fixed_now + age
+                ), self.assertLogs("dropline.pipeline", level="INFO") as captured:
+                    retry_outcome = retry_pipeline.run_once()
+
+                self.assertTrue(retry_outcome.success)
+                self.assertEqual(retry_outcome.batch_id, first_outcome.batch_id)
+                self.assertEqual(len(outbound_client.sent_messages), 1)
+                output = "\n".join(captured.output)
+                if expect_reuse:
+                    self.assertEqual((retry_ai_client.stage1_calls, retry_ai_client.stage2_calls), (0, 0))
+                    self.assertIn("Reusing archived Stage 1 and Stage 2 output", output)
+                else:
+                    self.assertEqual((retry_ai_client.stage1_calls, retry_ai_client.stage2_calls), (1, 1))
+                    self.assertIn("too old to reuse", output)
+                    self.assertIn(f"failed_run_id={first_outcome.run_id}", output)
+                    retry_run = store.get_run(retry_outcome.run_id)
+                    self.assertTrue(retry_run.stage2_path.endswith(f"{retry_outcome.run_id}/stage2.json"))
+
+    def test_chained_reuse_does_not_extend_the_24_hour_window(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            root = Path(tmp_dir)
+            create_test_repo(root)
+            _set_image_on_failure(root, "abort")
+            pipeline, _, _ = self._build_pipeline(root, image_should_fail=True)
+            ai_client = pipeline.dependencies.ai_client
+
+            for hours in (0, 20, 40):
+                with patch("dropline.pipeline.now_in_timezone", return_value=self.fixed_now + timedelta(hours=hours)):
+                    self.assertEqual(pipeline.run_once().error_stage, "image")
+
+            # The run at T0+20h reused the drafts written at T0; at T0+40h they are too old, whichever run recorded them last.
+            self.assertEqual((ai_client.stage1_calls, ai_client.stage2_calls), (2, 2))
+
+    def test_letters_without_message_id_are_told_apart_across_uidvalidity_epochs(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            root = Path(tmp_dir)
+            create_test_repo(root)
+            pipeline, store, outbound_client = self._build_pipeline(root)
+            pipeline.dependencies.inbound_client = FakeInboundClient(
+                [build_raw_email(uid=5, from_email="user@example.com", message_id=None, body="第一封没有 Message-ID 的信。")],
+                uidvalidity=100,
+            )
+
+            with patch("dropline.pipeline.now_in_timezone", return_value=self.fixed_now):
+                first_outcome = pipeline.run_once()
+
+            self.assertTrue(first_outcome.success)
+            self.assertEqual(first_outcome.mode, "reply")
+            first_payload = pipeline.dependencies.ai_client.stage1_payloads[-1]["inbound_messages"]
+            self.assertEqual([item["message_id"] for item in first_payload], ["<imap-100-5@dropline.invalid>"])
+
+            # The mailbox was rebuilt and a different letter now sits at UID 5.
+            pipeline.dependencies.inbound_client = FakeInboundClient(
+                [build_raw_email(uid=5, from_email="user@example.com", message_id=None, body="重建后同一个 UID 上的新信。")],
+                uidvalidity=200,
+            )
+            with patch("dropline.pipeline.now_in_timezone", return_value=self.fixed_now + timedelta(days=1)):
+                second_outcome = pipeline.run_once()
+
+            self.assertTrue(second_outcome.success)
+            self.assertEqual(second_outcome.mode, "reply")
+            second_payload = pipeline.dependencies.ai_client.stage1_payloads[-1]["inbound_messages"]
+            self.assertEqual(
+                [(item["message_id"], item["body_text"]) for item in second_payload],
+                [("<imap-200-5@dropline.invalid>", "重建后同一个 UID 上的新信。")],
+            )
+            self.assertEqual(len(outbound_client.sent_messages), 2)
+            self.assertEqual(_count_inbound_rows(store), 2)
+            self.assertEqual(store.list_unconsumed_inbound(), [])
+
+    def test_unreadable_stage2_archive_falls_back_to_archived_email_for_quote_stripping(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            root = Path(tmp_dir)
+            create_test_repo(root)
+            pipeline, store, _ = self._build_pipeline(root)
+
+            with patch("dropline.pipeline.now_in_timezone", return_value=self.fixed_now):
+                first_outcome = pipeline.run_once()
+
+            self.assertTrue(first_outcome.success)
+            stage2_path = Path(store.get_run(first_outcome.run_id).stage2_path)
+            stage2_path.unlink()
+            stage2_path.mkdir()  # still exists, but opening it raises OSError
+            pipeline.dependencies.inbound_client = FakeInboundClient(
+                [
+                    build_raw_email(
+                        uid=2,
+                        from_email="user@example.com",
+                        message_id="quoted@example.com",
+                        body="我看完了，谢谢你。\n\n" + LONG_BODY + "\n\n下周再写。",
+                    )
+                ]
+            )
+
+            with patch(
+                "dropline.pipeline.now_in_timezone", return_value=self.fixed_now + timedelta(hours=1)
+            ), self.assertLogs("dropline.pipeline", level="WARNING") as captured:
+                outcome = pipeline.run_once()
+
+            self.assertTrue(outcome.success)
+            self.assertIn("falling back to the archived email", "\n".join(captured.output))
+            inbound_payload = pipeline.dependencies.ai_client.stage1_payloads[-1]["inbound_messages"]
+            self.assertEqual([item["body_text"] for item in inbound_payload], ["我看完了，谢谢你。\n\n下周再写。"])
+
+    def test_quote_stripping_failure_does_not_block_the_inbound_pull(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            root = Path(tmp_dir)
+            create_test_repo(root)
+            pipeline, _, _ = self._build_pipeline(root)
+            quoted_body = "我看完了，谢谢你。\n\n" + LONG_BODY + "\n\n下周再写。"
+            pipeline.dependencies.inbound_client = FakeInboundClient(
+                [build_raw_email(uid=2, from_email="user@example.com", message_id="unstripped@example.com", body=quoted_body)]
+            )
+
+            with patch("dropline.pipeline.now_in_timezone", return_value=self.fixed_now), patch.object(
+                PipelineService, "_load_outbound_body", side_effect=RuntimeError("outbound index corrupted")
+            ), self.assertLogs("dropline.pipeline", level="WARNING") as captured:
+                outcome = pipeline.run_once()
+
+            self.assertTrue(outcome.success)
+            self.assertEqual(outcome.mode, "reply")
+            self.assertIn("Could not collect the character's recent letters", "\n".join(captured.output))
+            inbound_payload = pipeline.dependencies.ai_client.stage1_payloads[-1]["inbound_messages"]
+            self.assertEqual([item["body_text"] for item in inbound_payload], [quoted_body])
 
 
 if __name__ == "__main__":

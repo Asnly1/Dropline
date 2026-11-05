@@ -50,11 +50,11 @@ flowchart TD
 Key design choices:
 
 - **LLM proposes, code decides** — Stage 1 only emits _candidate_ memories. The decision of what gets written, and to which file, is made by local code following [docs/memory_promotion_rules.en.md](docs/memory_promotion_rules.en.md).
-- **Image is a hard gate** — if image generation is enabled and fails, the run aborts and memory stays untouched.
+- **Image is a hard gate** — if image generation is enabled and fails, the run aborts, no email is sent and memory stays untouched (set `llm.image.on_failure=text_only` to send a text-only email instead).
 - **Recover before new work** — an unfinished outbound batch is resumed before checking for new mail. Generation and SMTP failures leave memory unchanged; after confirmed delivery, interrupted memory writes resume from the stored batch without generating another reply.
 - **Everything is archived** — inputs, Stage 1/2 outputs, and the generated image for each run are saved under `archive/YYYY-MM-DD/run-*/`.
 
-> 📬 **See a real run:** [**examples/conversation_keqing.en.md**](examples/conversation_keqing.en.md) walks through Keqing's `init-once` opening letter and the first round of back-and-forth — with the real generated images, and a collapsible look at the Stage 1 memory candidates behind each reply. ([中文版](examples/conversation_keqing.cn.md))
+> 📬 **See a real run:** [**examples/conversation_keqing.en.md**](examples/conversation_keqing.en.md) walks through the opening letter Keqing sends on the first `run-once` and the first round of back-and-forth — with the real generated images, and a collapsible look at the Stage 1 memory candidates behind each reply. ([中文版](examples/conversation_keqing.cn.md))
 
 ---
 
@@ -78,7 +78,7 @@ flowchart LR
 
 - `profiles/active.json` points to the currently active character + relationship.
 - A **session** is uniquely identified by `character × relationship` — switching relationship gives you a brand-new memory space.
-- The CLI operates on human-readable names (character name + relationship description). Slugs are internal directory keys only.
+- The CLI matches a character by name, by `name / work title` (for example `刻晴 / 原神`) or by slug, and a relationship by name or slug. The relationship description is not used for matching.
 
 ---
 
@@ -175,7 +175,17 @@ mail:
       security: "ssl" # ssl | starttls | none
 ```
 
-`ssl` means direct `SMTP_SSL`, `starttls` means plain SMTP followed by STARTTLS, and `none` means no transport encryption.
+`ssl` means direct `SMTP_SSL`, `starttls` means plain SMTP followed by STARTTLS, and `none` means no transport encryption. Both `ssl` and `starttls` verify the server certificate against the system trust store; `none` sends the password in cleartext and logs a warning on every send. IMAP is controlled by `imap.ssl` and verifies certificates the same way. Every mail socket has a 60-second timeout.
+
+If you see `CERTIFICATE_VERIFY_FAILED`: dropline checks certificates against the system trust store and falls back to the `certifi` bundle when the Python build has no system CAs (common with python.org installers on macOS). A self-signed mail server needs its CA added to the system trust store, and `host` must be the name on the certificate, not an IP address.
+
+#### Inbox cursor, quoted replies, and attachments
+
+None of this is configurable; it is how the inbox pull always behaves:
+
+- **UIDVALIDITY changes**: every inbox scan reads the IMAP folder's `UIDVALIDITY` and stores it in `state.db`. When the mailbox is rebuilt or migrated its UIDs are renumbered; dropline then logs an ERROR, resets the `last_seen_imap_uid` cursor to 0, and rescans the inbox from the date of the first outbound letter. Letters already stored are deduplicated by `Message-ID`, so none of them is answered twice; likewise, moving a letter out of INBOX and back (which assigns a new UID) never triggers a second reply. A letter without a `Message-ID` header gets a synthesized one that includes the UIDVALIDITY (`<imap-<uidvalidity>-<uid>@dropline.invalid>`), so a different letter arriving under a reused UID after a rebuild is still answered.
+- **Quote stripping**: before a letter reaches Stage 1, the quoted previous letter is removed so only what the user wrote remains. Plain text recognizes `>` quote lines, `On … wrote:`, `-----Original Message-----`, `From:`, plus QQ Mail / Foxmail's `------------------ 原始邮件 ------------------`, Chinese Outlook / QQ Mail's `发件人:`, 163 / Apple Mail / Thunderbird's `在 … 写道:` (only when the line carries a clock time or an e-mail address), Chinese Gmail's `… 于 … 写道:` (only when the line names the author as `<address>`), and Outlook's `________________` separator (only when a quote header such as `发件人:` / `From:` follows it; a divider the user drew is simply dropped), so a sentence of the user's own such as `在 2026-03-31 写道：` is kept. HTML bodies first drop comments, then `<blockquote>`, `gmail_quote`, and any element whose id/class contains `quote` as a whole. On top of that, any paragraph of 20 characters or more that repeats a paragraph of the character's two most recent letters verbatim is removed, so the character's own words are never attributed to the user; if those letters cannot be read, the pull continues without this step and logs a warning.
+- **Attachments**: only metadata is recorded (file name, type, size, inline flag). Every image part counts, whatever its disposition, and so does any inline part that carries a file name (a `.txt` or `.ics` shown inline is an attachment and is kept out of the letter's text); attachment contents are never parsed, never enter the prompts and are never sent to the model, so the character only knows that "a file of this kind arrived". The raw letter (attachments included) is archived in full as an `.eml` file under `archive/YYYY-MM-DD/run-*/inbox_raw/` so it can be traced later.
 
 To pin the language used by model outputs, add `language` under `llm`:
 
@@ -218,24 +228,28 @@ The demo reads no mail, sends nothing, and leaves existing sessions and `state.d
 
 ### Create your first character + relationship
 
+The repo ships two ready-made profiles — `刻晴` (原神) with the relationship `青梅竹马`, and `keqing` (Genshin Impact) with `childhood-friends` — so you can skip straight to [Run the pipeline once](#run-the-pipeline-once). To create your own:
+
 ```bash
-# Fictional character from a work: pass --work
-python3 -m dropline generate-character --character "刻晴" --work "原神"
-# ("Keqing" from "Genshin Impact" — Chinese names work as slugs)
+# Fictional character from a work: pass --work (Chinese names work as slugs)
+python3 -m dropline generate-character --character "胡桃" --work "原神"
 
 # Real-life public figure: omit --work; it falls back to "public image only" mode
 python3 -m dropline generate-character --character "Some Author"
 
-# Generate the relationship prompt
+# Generate the relationship prompt. --name is the short name you will later pass to `select`; without it the name defaults to the first 24 characters of the description.
 python3 -m dropline generate-relationship \
-    --character "刻晴" \
-    --relationship "childhood friends, reunited after years, reserved but familiar"
+    --character "胡桃" \
+    --relationship "pen pals who met at a poetry club, playful but sincere" \
+    --name "pen pals"
 ```
+
+Neither command overwrites an existing character or relationship.
 
 ### Run the pipeline once
 
 ```bash
-# Select the active profile (auto-creates the session)
+# Select the active profile (auto-creates the session) — here the bundled example profile
 python3 -m dropline select --character "刻晴" --relationship "青梅竹马"
 
 # Initialize the session's memory and state.db
@@ -253,21 +267,62 @@ python3 -m dropline run-once
 
 ## 🧠 Memory system
 
-A session's memory is split into seven kinds. Stage 1 only **proposes**; code **decides** whether to promote:
+A session's memory is split into eight kinds. Stage 1 only **proposes**; code **decides** whether to promote:
 
 | File / Directory                  | Kind                     | Typical content                                                    |
 | --------------------------------- | ------------------------ | ------------------------------------------------------------------ |
 | `memory/user_profile.json`        | Stable facts             | User's long-term goals and core preferences (highest bar)          |
 | `memory/relationship_memory.json` | Relationship conventions | Nicknames, shared in-jokes, the relationship definition            |
 | `memory/active_arc.json`          | In-progress arc          | Recurring, unresolved themes within the last 7 days (max 1–2)      |
-| `episodes/user/*.json`            | User short-term          | Daily mood, temporary worries (weight decays after 14–30 days)     |
+| `episodes/user/*.json`            | User short-term          | Daily mood, temporary worries (only the last 7 days are fed to the prompts; no automatic decay) |
 | `episodes/character/*.json`       | Character short-term     | What the character handled this turn                               |
 | `memory/conflict_notes.json`      | Conflicts                | New info contradicting old memory — parked here until re-confirmed |
 | `memory/world_timeline.json`      | World timeline           | The character's own threads and supporting-cast notes (max 3 open) |
+| `memory/suppressed.json`          | Deletions                | Memories you deleted by hand; the model may not write them back    |
 
-Except for `world_timeline.json`, which is a JSON object, the memory files and the episodes are plain JSON arrays of entries — UTF-8 text you can open and hand-edit. The pipeline rewrites them after each run.
+Except for `world_timeline.json`, which is a JSON object, the memory files (including `suppressed.json`) and the episodes are plain JSON arrays of entries — UTF-8 text you can open and hand-edit. The pipeline rewrites them after each run.
 
-Promotion is strict: one-off emotions, unverified speculation, and details the character fabricates **never** get promoted. Full rules: [docs/memory_promotion_rules.en.md](docs/memory_promotion_rules.en.md).
+Promotion is enforced by code; the model's self-reported confidence and durability are necessary, never sufficient:
+
+- A candidate's `evidence` must be found in the letter its `source_message_id` names (subject or body): contained as-is after normalization, or near-verbatim within one sentence (character 3-gram coverage ≥ 0.8 with the same negation state, so a paraphrase that drops a "not" does not count); quotes shorter than 4 CJK characters or 2 words never count. Candidates that fail this stay in the episode and never reach long-term memory.
+- Something the user explicitly asks to be remembered ("remember …", "don't forget …", "call me …", "记住……") or explicitly corrects (with the correction phrases listed below) in a sentence that quotes the candidate is written to user_profile or relationship_memory from that letter; "don't remember", "I remember when …" do not count. Everything else, and every new active_arc, must have been mentioned on at least 2 distinct mail dates (by the `Date` header of the letter the candidate cites; several letters on one day count once, and a letter without a `Date` header adds no date — the processing date is never used instead).
+- Transient candidates are never written and active_arc needs confidence ≥ 0.75; unless the user explicitly asked or corrected, user_profile needs confidence ≥ 0.85, durability stable and no wording tied to the moment ("today", "this week"), and relationship_memory needs confidence ≥ 0.8. Each letter adds at most 2 user_profile, 1 relationship_memory and 1 active_arc entries, taken in descending confidence; updates to existing entries and conflict overrides do not use this quota.
+- A statement that contradicts an existing memory, active_arc included, goes to conflict_notes first (the negation map covers like/dislike, is/is not, has/has no, hope/do not hope, can/cannot, no longer, never, and the English not / never / no longer / doesn't forms). An explicit correction in the letter ("I misspoke", "correction", "not … but …"; "actually" only together with a negation or a reference to an earlier letter) replaces the old value at once (not for active_arc); otherwise it must recur on a second distinct date. The replaced entry stays in the file marked `status: superseded` and is left out of the prompts.
+- Memories you delete by hand are recorded in `memory/suppressed.json`, and the model cannot write the same content back.
+
+Full rules: [docs/memory_promotion_rules.en.md](docs/memory_promotion_rules.en.md).
+
+---
+
+## 🗂️ Memory manager UI
+
+To see what the character actually remembers about you, or to fix something it got wrong, open the local web page:
+
+```bash
+python3 -m dropline memory-ui
+# optional: --host 127.0.0.1  --port 8765 (0 picks a free port)  --no-browser (do not open a browser)
+```
+
+The command starts a small server bound to `127.0.0.1` by default, prints the address and opens your browser; Ctrl+C stops it. It exits with an error when no profile is active. The page is a single HTML file with no external resources, so it works offline, fits a phone screen and follows the system dark mode; its labels follow `llm.language` (简体中文 / English).
+
+The page is split into sections for the active session:
+
+| Section                                         | Shows                                                                                                | Actions                                                                                                  |
+| ----------------------------------------------- | ---------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------- |
+| User profile / Relationship memory / Active arc | Each entry's content, why it matters, evidence, source dates and a status badge (active / superseded) | Add, edit, delete                                                                                        |
+| Pending conflicts                               | Statements from letters that contradict an existing memory and still await a second confirmation     | "Keep existing" drops the new statement; "Take new" writes it and marks the old entry `status: superseded` |
+| Deleted memories (tombstones)                   | Everything you deleted                                                                               | "Restore" removes the tombstone                                                                          |
+| Episodes from the last 7 days                   | User-side and character-side short-term notes                                                        | Read-only                                                                                                |
+
+`world_timeline.json` is not shown on the page; edit it by hand if needed.
+
+Entries you add by hand get `confidence` 1.0 and `evidence` `manual entry`, bypassing the promotion rules; hand edits append `manual edit` to `evidence`. Adding an entry by hand immediately supersedes any existing entry that contradicts it (the old entry is marked `superseded`); adding content identical to a superseded entry revives that entry as active instead of creating a duplicate.
+
+**What delete means**: deleting an entry on the page removes it from the memory file and writes a tombstone to `memory/suppressed.json`; from then on the model cannot write the same content back. "Restore" only removes the tombstone — the memory itself does not come back; add it again by hand if you want it (adding content that matches a tombstone removes that tombstone).
+
+**While the pipeline runs**: a pipeline run holds `pipeline.lock`, and while it does the page refuses changes with "a pipeline run is in progress, retry later", so the two never rewrite the memory files at the same time; reading is unaffected. Changes are also refused with "a sent letter is still being committed, retry later" while an outbound batch is unfinished (the letter was sent but its memory commit is not done, or SMTP failed and the letter awaits a resend), because the next run resumes that batch first and would overwrite the edit.
+
+**Security**: the server binds to `127.0.0.1` by default; every modifying request must carry the random token generated at start-up and injected into the page, and its `Origin` / `Host` headers must point at this server, so another web page cannot use your browser to change memories; every response is sent with `Cache-Control: no-store`. If you bind to another address with `--host`, open the page through that exact address (for `0.0.0.0` / `::` the printed address is the loopback one, and the `Host` header must be an IP literal or `localhost`, never a domain name). **When `--host` is not `127.0.0.1`, anyone who can connect to that port can read and modify the memories** — the page and its token are served without any login — so only use it inside a trusted network, behind a firewall or through an SSH tunnel; the command prints a WARNING when started that way.
 
 ---
 
@@ -293,15 +348,17 @@ Recommended pattern: **fire `scheduler-tick` on a cron-like interval**, let it d
 ### One-shot install
 
 ```bash
-python3 -m dropline install-scheduler --config /absolute/path/config.yaml
-python3 -m dropline uninstall-scheduler --config /absolute/path/config.yaml
+python3 -m dropline install-scheduler --config /absolute/path/config.yaml --yes
+python3 -m dropline uninstall-scheduler --config /absolute/path/config.yaml --yes
 ```
+
+Both commands ask for confirmation unless `--yes` is given; without it, an unattended run stops at the prompt and exits with code 1.
 
 Optional flags:
 
 - `--task-name` — override the task name (default `dropline`)
 - `--python` — override the Python interpreter (defaults to the current `sys.executable`)
-- `--no-load` — generate install artifacts but don't register with the OS
+- `--no-load` — write the install artifacts without calling `launchctl` / `schtasks`. On macOS the plist is still copied to `~/Library/LaunchAgents/`, which launchd loads at your next login; delete it if you don't want that.
 
 Logs land in:
 
@@ -321,6 +378,8 @@ schedule:
   check_every_minutes: 30 # how often the OS timer fires scheduler-tick
   silence_cadence: [[0, 1], [3, 2], [7, 3], [14, 7]] # [min_silence_days, every_n_days]; optional, this is the default
 ```
+
+The failure-handling keys (`retry_after_minutes`, `max_runs_per_day`, `max_batch_attempts`) are described under Failure handling & alerts below.
 
 `silence_cadence` slows down initiative letters while the user is silent. Silence is counted in days from the user's last letter, or from the first character letter if the user has never written. The entry with the largest `min_silence_days` not above that count gives `every_n_days`, and an initiative letter is written only when at least that many days have passed since the last sent character letter. With the default table the character writes daily while the user wrote within the last 3 days, every 2 days after 3 days of silence, every 3 days after 7, and weekly after 14. Replies to new mail keep the normal timing. A day without a due letter is recorded as a `skipped` run and counts as done for that day. Entries must start at `0`, increase strictly, and use `every_n_days >= 1`. Days are calendar dates in `project.timezone`, so a letter sent after midnight in a cross-midnight window counts for the next day. `run-once` follows the cadence too; `run-once --force` ignores it.
 
@@ -363,6 +422,52 @@ schtasks /Run /TN "dropline"
 
 # Uninstall by hand
 schtasks /Delete /TN "dropline" /F
+```
+
+---
+
+## 🛠️ Failure handling & alerts
+
+When nobody is watching, dropline contains the common failures by itself and emails you when a human is needed.
+
+### How retries work
+
+- **Back off, then retry** — after a failed run the scheduler waits at least `schedule.retry_after_minutes` before trying again (tick log event `skipped_backoff`); scheduler-triggered runs are capped at `schedule.max_runs_per_day` per day (`skipped_daily_limit`), while a manual `run-once` is never limited; the "catch up yesterday's missed send" path is attempted only once (`catch_up_succeeded` / `catch_up_skipped` / `catch_up_failed`). A run the silence cadence skips is logged as `run_skipped` (`catch_up_skipped` on the catch-up path), counts against the daily budget and marks the day as done. One success resets the consecutive-failure counter; a cadence skip does not, because nothing was generated or sent. A run that finds another run holding the lock (a manual `run-once` overlapping with a tick) is recorded as `error_stage=lock` but counts neither as a failure (no back-off, no alert) nor against the daily budget or the single catch-up attempt.
+- **Retries reuse archived output** — when the same batch (same `batch_id`) is retried, the archived output of the latest failed run is reused if the run that wrote it started less than 24 hours earlier: with both `stage1.json` and `stage2.json` usable, Stage 1 and Stage 2 are skipped and the run goes straight to image generation and sending; with only `stage1.json` usable, just Stage 2 runs again; without a usable `stage1.json`, both stages run again. An older draft is discarded and both stages run again. The log names the failed run the artifacts were taken from (`reused_run_id=...`).
+- **Inbound quarantine** — when a reply-mode run fails in the stage1 / stage2 / validation stage (an image provider failure is not the letter's fault and never counts), every inbound message in that batch gets `attempt_count` +1 and its `last_error` recorded, keyed by the message's `(UIDVALIDITY, UID)` row so a letter kept from an older mailbox epoch under the same UID is left alone; after `schedule.max_batch_attempts` attempts (for Stage 2 validation failures the limit is `min(max_batch_attempts, 2)`) the message is **quarantined** (`quarantined_at`). Quarantined mail leaves the batch, so the next run falls back to an initiative letter (still subject to `schedule.silence_cadence`) instead of letting one bad message block the character. `show-inbox` marks them as `QUARANTINED` with their `last_error` and shows every row's `uidvalidity`; once the cause is fixed, `requeue-inbound --uid N` puts a quarantined message back in the queue (a UID that was already answered or is still waiting is reported as such instead), and `delete-inbound --uid N` can delete it outright. Both commands take a bare UID: when it exists in several UIDVALIDITY epochs the current epoch is used, otherwise the newest one, so rows kept from before the UIDVALIDITY migration (epoch 0) stay reachable.
+- **A sent letter is never sent twice** — when the email went out but finalization failed (for example a memory write), the next run first resumes that batch from its stored outbound record — no new generation, no second send — before checking for new mail; such a failure is recorded as stage `pipeline`, never as `imap`, and adds no inbound attempt.
+- **Image fallback** — `llm.image.on_failure` defaults to `abort` (image stays a hard gate); with `text_only`, an image generation error is logged as a WARNING, `image_failure.json` is written to the run archive, and the email goes out as plain text.
+- **Zombie runs get closed** — at the start of every `scheduler-tick`, runs still `running` with a `started_at` older than 6 hours are marked `failed` (`error_stage=stale_running`); `mark-stale-runs-failed` remains available for older records.
+
+### Inspect the state
+
+```bash
+python3 -m dropline status --config /absolute/path/config.yaml
+```
+
+Prints, for the active session: the most recent successful and failed run (run_id, stage, error message), the consecutive-failure count, unconsumed and quarantined inbound counts, pending outbound count, the IMAP cursors (`last_seen_uid` / `last_consumed_uid`, plus `uidvalidity` when the kv store has it), today's schedule (`scheduled_for_date` / `target_send_time` / `sent_time` / `runs_today`) and the time of the last alert of each kind (`failures` / `quarantine`).
+
+### Alert emails
+
+When the consecutive-failure count reaches `mail.alerts.after_failures`, or inbound mail gets quarantined, dropline sends a **plain-text system notification** from the character mailbox to `mail.alerts.recipient`: the sender display name is always `dropline` (never the character name), the subject starts with `[dropline] `, and the body states that it is a system notice rather than a letter, with the failed stage, the error message and the suggested next steps (`runtime_logs/`, `dropline status`, `requeue-inbound`). At most one alert per day is sent **per kind** — `failures` for the consecutive-failure threshold and `quarantine` for quarantined mail — so a quarantine notice is never swallowed by the failure notice sent earlier the same day; a failure to send the alert itself is only logged and never affects the run.
+
+Related keys (all optional, defaults shown):
+
+```yaml
+schedule:
+  retry_after_minutes: 120 # minimum wait after a failed run before retrying (must be below 1440)
+  max_runs_per_day: 3 # max scheduler-triggered runs per day (run-once does not count)
+  max_batch_attempts: 3 # attempts per inbound batch before quarantine (validation failures: min(max_batch_attempts, 2))
+
+mail:
+  alerts:
+    enabled: true # master switch for alert emails
+    recipient: "you@example.com" # defaults to primary_user_recipient
+    after_failures: 2 # alert after this many consecutive failures
+
+llm:
+  image:
+    on_failure: "abort" # abort | text_only
 ```
 
 ---
@@ -596,19 +701,22 @@ python3 -m dropline
 | `delete-session`                            | Delete the target session's memory / episodes / archive; `--yes` skips confirmation                 |
 | `delete-inbound`                            | Delete a single inbound (`--uid`) or clear the inbox (`--all`); `--yes` skips confirmation          |
 | `delete-outbound`                           | Delete a single outbound (`--message-id`) or clear the outbox (`--all`); `--yes` skips confirmation |
+| `requeue-inbound`                           | Clear the quarantine flag and failed-attempt count of one inbound message (`--uid`)                 |
 | `init-state`                                | Initialize the active session's memory and `state.db`                                               |
 | `run-once`                                  | Run one full pipeline immediately; `--force` ignores `schedule.silence_cadence`                     |
 | `demo`                                      | Write the first letter (and, with `--reply FILE`, a reply) to `demo_output/` with in-memory mail and a throwaway session; each round calls the real models |
 | `scheduler-tick`                            | One scheduling check — runs the pipeline only if it's time                                          |
 | `mark-stale-runs-failed`                    | Mark stale `running` runs as `failed` for the active session                                        |
+| `status`                                    | Show recent runs, failure counters, inbox / outbox state and today's schedule for the session       |
 | `install-scheduler` / `uninstall-scheduler` | Install / uninstall the OS-level timer                                                              |
-| `reset-dev-state`                           | Wipe all sessions / logs / DB and rebuild from the active profile; `--yes` skips confirmation       |
+| `reset-dev-state`                           | Wipe all sessions / logs / DB, then recreate an empty session for the active profile; `--yes` skips confirmation |
+| `memory-ui`                                 | Open a local web page to view, add, edit and delete memories, settle conflicts and restore deleted ones; deleting writes a tombstone |
 
 </details>
 
 ## 📚 More docs
 
-- [examples/conversation_keqing.en.md](examples/conversation_keqing.en.md) — a real first exchange (init-once + first round), with images and behind-the-scenes
+- [examples/conversation_keqing.en.md](examples/conversation_keqing.en.md) — a real first exchange (opening letter + first round), with images and behind-the-scenes
 - [docs/run_pipeline.en.md](docs/run_pipeline.en.md) — pipeline-stage I/O contract
 - [docs/memory_promotion_rules.en.md](docs/memory_promotion_rules.en.md) — full memory promotion rules
 

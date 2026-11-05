@@ -26,8 +26,12 @@ STAGE1_INSTRUCTIONS = (
     "Do not write the reply body, expand the world state, or promote one-off emotions into long-term personality conclusions. "
     "Each candidate's source_message_id must exactly copy the message_id of one real email in this batch's inbound_messages; never cite historical mail or invent a source. "
     "If this batch has no inbound mail, candidate_memories must be an empty array. "
+    "confidence means how explicitly the user stated the fact, not how sure you are. "
+    "If content is tied to a moment (today, this week), durability must be transient or short. "
+    "user_profile only holds stable facts or preferences the user stated about themselves; one-off moods, your inferences, and the character's own affairs never qualify. "
+    "Apart from the images list, you cannot see attachment contents, only their file names and types; never pretend to have read one. "
     "You must output JSON."
-    " The images list describes photos the user attached; images with viewable true are attached in the same order and are referred to by index. Reflect what they show in user_digest and in the evidence of related candidate memories, and never invent the content of images whose viewable is false."
+    " The images list describes photos the user attached; images with viewable true are attached in the same order and are referred to by index. Reflect what they show only in user_digest; the evidence of every candidate memory must still quote the mail text verbatim. Never invent the content of images whose viewable is false."
 )
 
 _STAGE2_WORLD_GUIDANCE = (
@@ -76,6 +80,7 @@ STAGE2_INSTRUCTIONS = (
     "You must output JSON. "
     "days_since_last_user_letter and days_since_last_character_letter are the gaps in days since the user's previous letter and your previous letter (null when there is none); if a gap is noticeable, for example the user has not written for more than 7 days, you may mention it naturally at most once, without blame, without urging a reply, and without referring to any system or schedule; when the gaps are short, do not mention them."
     " The images list describes photos the user attached; images with viewable true are attached in the same order and are referred to by index, and you may respond directly to what they show. Never invent the content of images whose viewable is false, and do not point out that you cannot see them unless the user asks."
+    " Other attachments are visible to you only by file name and type; if the user refers to one, say naturally that you cannot see it instead of pretending you did."
 )
 
 STAGE2_TEXT_ONLY_INSTRUCTIONS = (
@@ -89,6 +94,7 @@ STAGE2_TEXT_ONLY_INSTRUCTIONS = (
     + "You must output JSON. "
     "days_since_last_user_letter and days_since_last_character_letter are the gaps in days since the user's previous letter and your previous letter (null when there is none); if a gap is noticeable, for example the user has not written for more than 7 days, you may mention it naturally at most once, without blame, without urging a reply, and without referring to any system or schedule; when the gaps are short, do not mention them."
     " The images list describes photos the user attached; images with viewable true are attached in the same order and are referred to by index, and you may respond directly to what they show. Never invent the content of images whose viewable is false, and do not point out that you cannot see them unless the user asks."
+    " Other attachments are visible to you only by file name and type; if the user refers to one, say naturally that you cannot see it instead of pretending you did."
 )
 
 CHARACTER_PROFILE_INSTRUCTIONS = (

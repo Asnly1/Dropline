@@ -53,6 +53,18 @@ class AttachmentMeta:
     filename: str
     content_type: str
     size: int
+    inline: bool = False
+
+    @classmethod
+    def from_dict(cls, payload: dict[str, Any]) -> AttachmentMeta:
+        payload = _expect_object(payload, "attachments[]")
+        size = payload.get("size", 0)
+        return cls(
+            filename=str(payload.get("filename", "")),
+            content_type=str(payload.get("content_type", "")),
+            size=int(size) if isinstance(size, (int, float)) and not isinstance(size, bool) else 0,
+            inline=bool(payload.get("inline", False)),
+        )
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -75,6 +87,7 @@ class NormalizedInboundMessage:
     body_html_present: bool
     attachments: list[AttachmentMeta]
     thread_message_id: str | None = None
+    uidvalidity: int = 0
 
     def to_dict(self) -> dict[str, Any]:
         payload = asdict(self)
@@ -375,6 +388,13 @@ class StoredInboundMessage:
     relationship_slug: str
     consumed_batch_id: str | None = None
     thread_message_id: str | None = None
+    uidvalidity: int = 0
+    body_html_present: bool = False
+    attachments: list[AttachmentMeta] = field(default_factory=list)
+    attempt_count: int = 0
+    last_error: str | None = None
+    last_attempt_at: str | None = None
+    quarantined_at: str | None = None
 
 
 @dataclass(slots=True)
@@ -405,6 +425,7 @@ class StoredRun:
     stage2_path: str | None
     character_slug: str
     relationship_slug: str
+    error_message: str | None = None
 
 
 @dataclass(slots=True)
@@ -432,6 +453,8 @@ class ManagedMemoryEntry:
     created_at: str
     updated_at: str
     why_it_matters: str = ""
+    status: str = "active"
+    superseded_by: str = ""
 
     @classmethod
     def from_dict(cls, payload: dict[str, Any]) -> "ManagedMemoryEntry":
@@ -447,6 +470,8 @@ class ManagedMemoryEntry:
             created_at=str(payload.get("created_at", "")),
             updated_at=str(payload.get("updated_at", "")),
             why_it_matters=str(payload.get("why_it_matters", "")),
+            status=str(payload.get("status", "active")) or "active",
+            superseded_by=str(payload.get("superseded_by", "")),
         )
 
     def to_dict(self) -> dict[str, Any]:

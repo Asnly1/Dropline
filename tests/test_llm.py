@@ -33,7 +33,15 @@ from dropline.llm_contracts import (
     STAGE1_RESPONSE_SCHEMA,
     build_stage2_response_schema,
 )
-from dropline.models import CandidateMemory, ModelValidationError, RelationshipProfileDraft, SceneCard, Stage1Result, Stage2Result
+from dropline.models import (
+    AttachmentMeta,
+    CandidateMemory,
+    ModelValidationError,
+    RelationshipProfileDraft,
+    SceneCard,
+    Stage1Result,
+    Stage2Result,
+)
 
 from tests.helpers import create_test_repo
 
@@ -423,6 +431,34 @@ class LLMTests(unittest.TestCase):
         payload = json.loads(_english_stage1_payload_json())
         payload["candidate_memories"][0]["source_message_id"] = "<" + "邮" * 40 + "@example.com>"
         self.assertIsNone(llm._language_mismatch(payload, STAGE1_RESPONSE_SCHEMA, language="English"))
+
+    def test_chinese_evidence_does_not_trigger_english_repair(self) -> None:
+        payload = json.loads(_english_stage1_payload_json())
+        payload["candidate_memories"][0]["evidence"] = "我下个月要参加很重要的考试，这段时间都在复习" * 5
+        self.assertIsNone(llm._language_mismatch(payload, STAGE1_RESPONSE_SCHEMA, language="English"))
+
+    def test_stage1_language_repair_keeps_verbatim_fields_of_the_original(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            root = Path(tmp_dir).resolve()
+            create_test_repo(root)
+            client = llm.StructuredJSONClient(self._load_settings(root, language="English"))
+            initial = json.loads(_stage1_payload_json())
+            repaired = json.loads(_english_stage1_payload_json())
+            repaired["candidate_memories"][0]["source_message_id"] = "<translated@example.com>"
+            with patch.object(client, "_complete_json", side_effect=[initial, repaired]) as complete:
+                result = client.generate_stage1({"inbound_messages": []})
+            self.assertEqual(complete.call_count, 2)
+            memory = result.candidate_memories[0]
+            self.assertEqual(memory.evidence, initial["candidate_memories"][0]["evidence"])
+            self.assertEqual(memory.source_message_id, "<inbound@example.com>")
+            self.assertEqual(memory.content, repaired["candidate_memories"][0]["content"])
+            for call in complete.call_args_list:
+                self.assertIn("Exception: the evidence field", call.kwargs["instructions"])
+
+    def test_attachment_meta_from_dict_tolerates_bad_size_and_reads_inline(self) -> None:
+        self.assertEqual(AttachmentMeta.from_dict({"filename": "a.png", "content_type": "image/png", "size": True}).size, 0)
+        self.assertTrue(AttachmentMeta.from_dict({"filename": "a", "content_type": "x", "size": 3, "inline": True}).inline)
+        self.assertFalse(AttachmentMeta(**{"filename": "a", "content_type": "x", "size": 3}).inline)
 
     def test_timeline_ids_are_not_natural_language(self) -> None:
         payload = json.loads(_stage2_payload_json())
@@ -1442,6 +1478,28 @@ class LLMTests(unittest.TestCase):
             self.assertEqual(image.image_bytes, b"routed-doubao-image")
             self.assertEqual(qwen_client.chat.completions.create.call_count, 1)
             self.assertEqual(doubao_client.images.generate.call_count, 1)
+
+
+class RestoreVerbatimFieldsTests(unittest.TestCase):
+    def test_evidence_and_source_date_are_copied_back_after_repair(self) -> None:
+        from dropline.llm import _restore_verbatim_fields
+
+        original = {"candidate_memories": [{"content": "用户喜欢猫", "evidence": "我喜欢猫", "source_date": "2026-03-31"}]}
+        repaired = {"candidate_memories": [{"content": "The user likes cats", "evidence": "I like cats", "source_date": "2026/03/31"}]}
+
+        result = _restore_verbatim_fields(original, repaired)
+
+        self.assertEqual(result["candidate_memories"][0]["content"], "The user likes cats")
+        self.assertEqual(result["candidate_memories"][0]["evidence"], "我喜欢猫")
+        self.assertEqual(result["candidate_memories"][0]["source_date"], "2026-03-31")
+
+    def test_mismatched_candidate_counts_leave_the_repaired_output_alone(self) -> None:
+        from dropline.llm import _restore_verbatim_fields
+
+        original = {"candidate_memories": [{"evidence": "a"}, {"evidence": "b"}]}
+        repaired = {"candidate_memories": [{"evidence": "x"}]}
+
+        self.assertEqual(_restore_verbatim_fields(original, repaired)["candidate_memories"][0]["evidence"], "x")
 
 
 if __name__ == "__main__":

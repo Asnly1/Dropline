@@ -18,7 +18,7 @@ Core principles:
 
 1. Static prompt documents are read-only.
 2. The LLM only proposes candidate memories; code decides what to write.
-3. Stage 2, image, or SMTP failure leaves memory and episodes unchanged; commit only after confirmed delivery.
+3. Stage 2, image, or SMTP failure leaves memory and episodes unchanged; commit only after confirmed delivery. An image failure aborts the run without sending by default (or degrades it to a text-only email when `llm.image.on_failure=text_only`).
 4. All inputs and outputs must be archived and traceable.
 
 ## 2. Document Sources
@@ -111,3 +111,12 @@ Stage 2 must output:
 Every candidate requires the `source_message_id` of one real inbound email. New-entry quotas are counted per source email, and dates come from that email rather than the model's `source_date`. New character arcs require evidence on 2 consecutive calendar days.
 
 Each side's episode temporarily stores its fixed `memory_updates`; successful file writes remove that pending content and set `memory_committed`. Recovery precedes new batches, preventing duplicate promotion or renewed quotas. Individual JSON replacement and final SQLite completion are recoverable, not one cross-filesystem atomic transaction. An uncertain SMTP acceptance can still cause duplicate delivery of the same Message-ID on retry.
+
+## 7. Failure Handling
+
+- A failed run records `error_stage` / `error_message` in the `runs` table, increments `consecutive_failures` in the kv store and updates `last_failed_at`; any successful run resets the counter, while a run skipped by the silence cadence does not. A run that cannot take the run lock is recorded as `error_stage=lock` in the `runs` table only, with no failure bookkeeping at all (no consecutive failure, no back-off, no alert); the scheduler neither counts it in `runs_today` nor spends the single catch-up attempt on it.
+- After the IMAP pull `current_stage` returns to `pipeline`; a failure after the email went out (for example a memory write) is recorded under stage `pipeline`, never `imap`, and adds no inbound attempt. Inbound mail is marked consumed only inside `complete_outbound_run`, together with run completion, so the next run first resumes that batch from its stored outbound record and finishes the memory commit without generating or sending again.
+- When a reply-mode run fails in the stage1 / stage2 / validation stage (image failures do not count), every inbound message of the batch gets `attempt_count` +1 plus `last_error` / `last_attempt_at`, addressed by its `(uidvalidity, imap_uid)` row so same-UID rows of other epochs are untouched; reaching `schedule.max_batch_attempts` (`min(max_batch_attempts, 2)` for validation failures) sets `quarantined_at`, after which the message is excluded from batches and runs fall back to initiative mode (still subject to `schedule.silence_cadence`). `requeue-inbound --uid N` clears the quarantine and the counter of a quarantined row only (a consumed or still-queued UID gets a distinct message); when the UID exists in several epochs the current epoch wins, otherwise the newest one.
+- A retry of the same `batch_id` reuses the artifacts recorded by the latest failed run, provided the run that wrote them has a `started_at` within the last 24 hours: with both `stage1.json` and `stage2.json` usable, Stage 1 and Stage 2 are skipped; with only `stage1.json` usable, just Stage 2 runs again; without a usable `stage1.json`, both stages run again.
+- Scheduler: back off for `schedule.retry_after_minutes` after a failure (must be below 1440), at most `schedule.max_runs_per_day` scheduled runs per day, and only one attempt at catching up yesterday's missed send; at the start of every tick, runs still `running` for more than 6 hours are marked `failed`.
+- When consecutive failures reach `mail.alerts.after_failures`, or inbound mail is quarantined, a plain-text system alert whose subject starts with `[dropline] ` is sent to `mail.alerts.recipient` (throttled per kind: at most one `failures` and one `quarantine` alert per day, kv key `last_alert_at:<kind>`).

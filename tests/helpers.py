@@ -121,11 +121,23 @@ SESSION_MEMORY_FILES = {
     "active_arc.json": "[]\n",
     "conflict_notes.json": "[]\n",
     "world_timeline.json": "{\"threads\": [], \"cast\": []}\n",
+    "suppressed.json": "[]\n",
 }
 
 
 def load_test_settings(root: Path):
     return load_settings(root / "config.yaml")
+
+
+def mark_consumed(store, message_keys: list[tuple[int, int]], batch_id: str) -> None:
+    """Consume rows directly; production code consumes only through complete_outbound_run."""
+    scope = store._require_scope()
+    with store._connect() as conn:
+        conn.executemany(
+            "UPDATE inbound_messages SET consumed_batch_id = ? "
+            "WHERE character_slug = ? AND relationship_slug = ? AND uidvalidity = ? AND imap_uid = ?",
+            [(batch_id, scope.character_slug, scope.relationship_slug, *key) for key in message_keys],
+        )
 
 
 def _write_json(path: Path, payload: dict) -> None:

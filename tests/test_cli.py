@@ -7,16 +7,18 @@ import tempfile
 import unittest
 from collections.abc import Iterable
 from contextlib import redirect_stdout
-from datetime import datetime
+from datetime import date, datetime
 from pathlib import Path
 from unittest.mock import patch
 from zoneinfo import ZoneInfo
 
 from dropline import cli, run_once as run_once_module
-from dropline.models import RunOutcome
+from dropline.alerts import ALERT_KIND_FAILURES, ALERT_KIND_QUARANTINE, last_alert_at_key
+from dropline.models import NormalizedInboundMessage, RunOutcome
+from dropline.scheduler import SCHEDULED_FOR_DATE_KEY, TARGET_SEND_TIME_KEY
 from dropline.storage import StateStore
 
-from tests.helpers import create_test_repo, load_test_settings
+from tests.helpers import create_test_repo, load_test_settings, mark_consumed
 
 
 def _input_sequence(values: Iterable[str]):
@@ -553,6 +555,338 @@ class InteractiveCLITests(unittest.TestCase):
             updated_run = store.list_recent_runs(limit=1)[0]
             self.assertEqual(updated_run.status, "failed")
             self.assertEqual(updated_run.error_stage, "stale_running")
+
+    def _store_inbound(self, store: StateStore, root: Path, uid: int, subject: str) -> None:
+        store.upsert_inbound_message(
+            NormalizedInboundMessage(
+                message_id=f"<uid-{uid}@example.com>",
+                imap_uid=uid,
+                from_email="user@example.com",
+                subject=subject,
+                received_at="2026-04-02T12:00:00-07:00",
+                body_text=subject,
+                body_html_present=False,
+                attachments=[],
+            ),
+            raw_path=root / f"uid-{uid}.eml",
+        )
+
+    def test_help_lists_status_and_requeue_inbound(self) -> None:
+        output = io.StringIO()
+        exit_code = cli.main(["help"], output=output)
+
+        self.assertEqual(exit_code, 0)
+        rendered = output.getvalue()
+        self.assertIn("  status ", rendered)
+        self.assertIn("  requeue-inbound ", rendered)
+
+    def test_status_command_prints_session_state(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            root = Path(tmp_dir)
+            create_test_repo(root)
+            settings = load_test_settings(root)
+            store = StateStore(settings)
+            store.initialize()
+            store.start_run("run-ok", "2026-04-01T13:00:00-07:00")
+            store.update_run_context("run-ok", "initiative", "initiative-2026-04-01")
+            store.finish_run("run-ok", "success", "2026-04-01T13:01:00-07:00")
+            store.start_run("run-bad", "2026-04-02T13:00:00-07:00")
+            store.update_run_context("run-bad", "reply", "batch-bad")
+            store.finish_run(
+                "run-bad",
+                "failed",
+                "2026-04-02T13:01:00-07:00",
+                error_stage="stage2",
+                error_message="boom",
+            )
+            store.record_run_failure(failed_at="2026-04-02T13:01:00-07:00")
+            self._store_inbound(store, root, 3, "third")
+            self._store_inbound(store, root, 4, "fourth")
+            store.record_inbound_attempt_failure(
+                [(0, 3)],
+                error_stage="stage2",
+                message="boom",
+                attempted_at="2026-04-02T13:01:00-07:00",
+                max_attempts=1,
+            )
+            store.record_pending_outbound_message(
+                message_id="<pending@example.com>",
+                sent_at="2026-04-02T13:00:30-07:00",
+                to_email="user@example.com",
+                subject="pending",
+                raw_path=root / "pending.eml",
+                image_path=None,
+                run_id="run-bad",
+                batch_id="batch-bad",
+                stage1_path=root / "stage1.json",
+                stage2_path=root / "stage2.json",
+            )
+            store.set_last_seen_imap_uid(9)
+            store.set_last_consumed_imap_uid(4)
+            store.set_kv("imap_uidvalidity", "777")
+            store.set_kv(SCHEDULED_FOR_DATE_KEY, "2026-04-02")
+            store.set_kv(TARGET_SEND_TIME_KEY, "2026-04-02T21:15:00-07:00")
+            store.increment_runs_today(date(2026, 4, 2))
+            store.set_kv(last_alert_at_key(ALERT_KIND_FAILURES), "2026-04-02T13:02:00-07:00")
+            store.set_kv(last_alert_at_key(ALERT_KIND_QUARANTINE), "2026-04-02T13:03:00-07:00")
+            fixed_now = datetime(2026, 4, 2, 14, 0, tzinfo=ZoneInfo("America/Los_Angeles"))
+
+            stdout = io.StringIO()
+            with patch("dropline.recovery.now_in_timezone", return_value=fixed_now), redirect_stdout(stdout):
+                exit_code = cli.main(["status", "--config", str(root / "config.yaml")], output=io.StringIO())
+
+            self.assertEqual(exit_code, 0)
+            rendered = stdout.getvalue()
+            self.assertIn("Session: keqing / childhood-friends", rendered)
+            self.assertIn("Now: 2026-04-02T14:00:00-07:00", rendered)
+            self.assertIn(
+                "Last successful run: run_id=run-ok mode=initiative batch_id=initiative-2026-04-01 "
+                "finished_at=2026-04-01T13:01:00-07:00",
+                rendered,
+            )
+            self.assertIn(
+                "Last failed run: run_id=run-bad error_stage=stage2 finished_at=2026-04-02T13:01:00-07:00 error=boom",
+                rendered,
+            )
+            self.assertIn("Consecutive failures: 1 last_failed_at=2026-04-02T13:01:00-07:00", rendered)
+            self.assertIn("Inbound: unconsumed=1 quarantined=1", rendered)
+            self.assertIn(
+                "  - quarantined uid=3 attempts=1 quarantined_at=2026-04-02T13:01:00-07:00 last_error=stage2: boom",
+                rendered,
+            )
+            self.assertIn("Pending outbound: 1", rendered)
+            self.assertIn("IMAP: last_seen_uid=9 last_consumed_uid=4 uidvalidity=777", rendered)
+            self.assertIn(
+                "Schedule: scheduled_for_date=2026-04-02 target_send_time=2026-04-02T21:15:00-07:00 sent_time=- runs_today=1",
+                rendered,
+            )
+            self.assertIn(
+                "Last alert: failures=2026-04-02T13:02:00-07:00 quarantine=2026-04-02T13:03:00-07:00",
+                rendered,
+            )
+
+    def test_status_command_without_history_prints_none_markers(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            root = Path(tmp_dir)
+            create_test_repo(root)
+            fixed_now = datetime(2026, 4, 2, 14, 0, tzinfo=ZoneInfo("America/Los_Angeles"))
+
+            stdout = io.StringIO()
+            with patch("dropline.recovery.now_in_timezone", return_value=fixed_now), redirect_stdout(stdout):
+                exit_code = cli.main(["status", "--config", str(root / "config.yaml")], output=io.StringIO())
+
+            self.assertEqual(exit_code, 0)
+            rendered = stdout.getvalue()
+            self.assertIn("Last successful run: none", rendered)
+            self.assertIn("Last failed run: none", rendered)
+            self.assertIn("Consecutive failures: 0 last_failed_at=-", rendered)
+            self.assertIn("Inbound: unconsumed=0 quarantined=0", rendered)
+            self.assertIn("Pending outbound: 0", rendered)
+            self.assertIn("IMAP: last_seen_uid=0 last_consumed_uid=0\n", rendered)
+            self.assertNotIn("uidvalidity", rendered)
+            self.assertIn("Schedule: scheduled_for_date=- target_send_time=- sent_time=- runs_today=0", rendered)
+            self.assertIn("Last alert: failures=none quarantine=none", rendered)
+
+    def test_requeue_inbound_command_clears_quarantine(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            root = Path(tmp_dir)
+            create_test_repo(root)
+            settings = load_test_settings(root)
+            store = StateStore(settings)
+            store.initialize()
+            self._store_inbound(store, root, 3, "third")
+            store.record_inbound_attempt_failure(
+                [(0, 3)],
+                error_stage="stage2",
+                message="boom",
+                attempted_at="2026-04-02T13:01:00-07:00",
+                max_attempts=1,
+            )
+            self.assertEqual(store.list_unconsumed_inbound(), [])
+
+            stdout = io.StringIO()
+            with redirect_stdout(stdout):
+                exit_code = cli.main(
+                    ["requeue-inbound", "--config", str(root / "config.yaml"), "--uid", "3"],
+                    output=io.StringIO(),
+                )
+
+            self.assertEqual(exit_code, 0)
+            self.assertIn("Requeued inbound message: uid=3 uidvalidity=0", stdout.getvalue())
+            self.assertIn("Session: keqing / childhood-friends", stdout.getvalue())
+            messages = store.list_unconsumed_inbound()
+            self.assertEqual([item.imap_uid for item in messages], [3])
+            self.assertEqual(messages[0].attempt_count, 0)
+            self.assertIsNone(messages[0].last_error)
+            self.assertIsNone(messages[0].quarantined_at)
+            self.assertEqual(store.count_quarantined_inbound(), 0)
+
+            missing_stdout = io.StringIO()
+            with redirect_stdout(missing_stdout):
+                missing_exit_code = cli.main(
+                    ["requeue-inbound", "--config", str(root / "config.yaml"), "--uid", "99"],
+                    output=io.StringIO(),
+                )
+
+            self.assertEqual(missing_exit_code, 1)
+            self.assertIn("Inbound message not found: uid=99", missing_stdout.getvalue())
+
+            # A UID that exists but is not quarantined is reported for what it is, not as "not found".
+            self._store_inbound(store, root, 4, "fourth")
+            self._store_inbound(store, root, 5, "fifth")
+            mark_consumed(store, [(0, 4)], batch_id="batch-answered")
+            store.record_inbound_attempt_failure(
+                [(0, 5)],
+                error_stage="stage2",
+                message="boom",
+                attempted_at="2026-04-02T13:02:00-07:00",
+                max_attempts=3,
+            )
+            expected_notes = {
+                4: "uid=4 uidvalidity=0 was already answered (batch batch-answered); nothing to requeue.",
+                5: "uid=5 uidvalidity=0 is still waiting in the queue (attempts=1); nothing to requeue.",
+            }
+            for uid, note in expected_notes.items():
+                with self.subTest(uid=uid):
+                    not_quarantined_stdout = io.StringIO()
+                    with redirect_stdout(not_quarantined_stdout):
+                        not_quarantined_exit_code = cli.main(
+                            ["requeue-inbound", "--config", str(root / "config.yaml"), "--uid", str(uid)],
+                            output=io.StringIO(),
+                        )
+                    self.assertEqual(not_quarantined_exit_code, 1)
+                    self.assertIn(f"Inbound message is not quarantined: {note}", not_quarantined_stdout.getvalue())
+            self.assertEqual(store.get_inbound_message(4).consumed_batch_id, "batch-answered")
+            self.assertEqual(store.get_inbound_message(5).attempt_count, 1)
+
+    def test_requeue_inbound_rejects_invalid_or_missing_uid(self) -> None:
+        for argv in (["requeue-inbound", "--uid", "0"], ["requeue-inbound", "--uid", "abc"]):
+            with self.subTest(argv=argv):
+                output = io.StringIO()
+                with patch("dropline.cli.recovery.requeue_inbound_command", return_value=0) as handler:
+                    exit_code = cli.main(argv, output=output)
+
+                self.assertEqual(exit_code, 1)
+                handler.assert_not_called()
+                self.assertIn("--uid must be a positive integer", output.getvalue())
+
+        output = io.StringIO()
+        with patch("dropline.cli.recovery.requeue_inbound_command", return_value=0) as handler:
+            exit_code = cli.main(["requeue-inbound"], input_fn=_input_sequence([]), output=output)
+
+        self.assertEqual(exit_code, 1)
+        handler.assert_not_called()
+        self.assertIn("missing required arguments: --uid", output.getvalue())
+
+    def test_requeue_inbound_prompts_for_uid_in_interactive_mode(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            root = Path(tmp_dir)
+            create_test_repo(root)
+            output = io.StringIO()
+            with patch("dropline.cli.recovery.requeue_inbound_command", return_value=0) as handler:
+                exit_code = cli.main(
+                    [],
+                    input_fn=_input_sequence(
+                        [
+                            f"requeue-inbound --config {shlex.quote(str(root / 'config.yaml'))}",
+                            "12",
+                            "exit",
+                        ]
+                    ),
+                    output=output,
+                )
+
+            self.assertEqual(exit_code, 0)
+            handler.assert_called_once_with(str(root / "config.yaml"), imap_uid=12)
+
+    def test_show_inbox_marks_quarantined_messages_and_attempts(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            root = Path(tmp_dir)
+            create_test_repo(root)
+            settings = load_test_settings(root)
+            store = StateStore(settings)
+            store.initialize()
+            self._store_inbound(store, root, 3, "third")
+            self._store_inbound(store, root, 4, "fourth")
+            self._store_inbound(store, root, 5, "fifth")
+            store.record_inbound_attempt_failure(
+                [(0, 3)],
+                error_stage="stage2",
+                message="boom",
+                attempted_at="2026-04-02T13:01:00-07:00",
+                max_attempts=1,
+            )
+            store.record_inbound_attempt_failure(
+                [(0, 4)],
+                error_stage="image",
+                message="no image",
+                attempted_at="2026-04-02T13:05:00-07:00",
+                max_attempts=3,
+            )
+
+            stdout = io.StringIO()
+            with redirect_stdout(stdout):
+                exit_code = cli.main(["show-inbox", "--config", str(root / "config.yaml")], output=io.StringIO())
+
+            self.assertEqual(exit_code, 0)
+            rendered = stdout.getvalue()
+            self.assertIn("Unconsumed inbound: 2", rendered)
+            self.assertIn("Quarantined inbound: 1", rendered)
+            self.assertIn(
+                "  - uid=3 uidvalidity=0 received_at=2026-04-02T12:00:00-07:00 from=user@example.com subject=third",
+                rendered,
+            )
+            self.assertIn(
+                "subject=third attempts=1 QUARANTINED quarantined_at=2026-04-02T13:01:00-07:00 last_error=stage2: boom",
+                rendered,
+            )
+            self.assertIn("subject=fourth attempts=1 last_error=image: no image", rendered)
+            self.assertNotIn("subject=fourth attempts=1 QUARANTINED", rendered)
+            self.assertIn("subject=fifth\n", rendered)
+
+    def test_root_help_lists_memory_ui(self) -> None:
+        output = io.StringIO()
+        exit_code = cli.main(["help"], output=output)
+
+        self.assertEqual(exit_code, 0)
+        self.assertIn("  memory-ui", output.getvalue())
+
+    def test_memory_ui_help_is_available(self) -> None:
+        output = io.StringIO()
+        exit_code = cli.main(["memory-ui", "--help"], output=output)
+
+        self.assertEqual(exit_code, 0)
+        rendered = output.getvalue()
+        self.assertIn("view and edit the active session's memory", rendered)
+        self.assertIn("--host", rendered)
+        self.assertIn("--port", rendered)
+        self.assertIn("--no-browser", rendered)
+
+    def test_memory_ui_dispatches_to_module(self) -> None:
+        output = io.StringIO()
+        with patch("dropline.cli.memory_ui.memory_ui_command", return_value=0) as memory_ui_command:
+            exit_code = cli.main(["memory-ui", "--port", "0", "--no-browser"], output=output)
+
+        self.assertEqual(exit_code, 0)
+        memory_ui_command.assert_called_once_with("config.yaml", host="127.0.0.1", port=0, open_browser=False)
+
+    def test_memory_ui_defaults_open_the_browser_on_port_8765(self) -> None:
+        with patch("dropline.cli.memory_ui.memory_ui_command", return_value=0) as memory_ui_command:
+            exit_code = cli.main(["memory-ui"], output=io.StringIO())
+
+        self.assertEqual(exit_code, 0)
+        memory_ui_command.assert_called_once_with("config.yaml", host="127.0.0.1", port=8765, open_browser=True)
+
+    def test_memory_ui_rejects_invalid_ports(self) -> None:
+        for port in ("-1", "65536", "eighty"):
+            with self.subTest(port=port):
+                output = io.StringIO()
+                with patch("dropline.cli.memory_ui.memory_ui_command", return_value=0) as memory_ui_command:
+                    exit_code = cli.main(["memory-ui", "--port", port], output=output)
+
+                self.assertEqual(exit_code, 1)
+                memory_ui_command.assert_not_called()
+                self.assertIn("--port must be an integer between 0 and 65535", output.getvalue())
 
 
 if __name__ == "__main__":

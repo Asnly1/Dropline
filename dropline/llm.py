@@ -112,7 +112,8 @@ def _append_output_language_requirement(instructions: str, language: str) -> str
         f"Even if every input is Chinese, when llm.language={language}, all final natural-language content must use {language}.\n"
         "Rewrite every natural-language field into the target language, including summaries, body text, paraphrases, and scene_card fields; "
         "do not keep source-language fragments.\n"
-        "Do not translate JSON Schema field names, enum values, or protocol constants that the schema requires to stay unchanged."
+        "Do not translate JSON Schema field names, enum values, or protocol constants that the schema requires to stay unchanged. "
+        "Exception: the evidence field of each candidate memory must stay a verbatim quote from the inbound mail in its original language."
     )
 
 
@@ -122,8 +123,17 @@ def _build_language_repair_instructions(language: str) -> str:
         f"{LANGUAGE_REPAIR_INSTRUCTIONS}\n"
         f"The target language for this run is {language}.\n"
         "Input language does not decide output language; user wording and quoted content must also be rewritten completely into the target language.\n"
-        "Do not translate JSON Schema field names, enum values, or protocol constants that the schema requires to stay unchanged."
+        "Do not translate JSON Schema field names, enum values, or protocol constants that the schema requires to stay unchanged. "
+        "Exception: the evidence field of each candidate memory must stay a verbatim quote from the inbound mail in its original language."
     )
+
+
+# Fields that must stay exactly as the model saw them in the inbound mail, whatever
+# llm.language says: the code later checks `evidence` against the mail body verbatim,
+# and source_message_id must still name a message of this batch.
+VERBATIM_FIELD_NAMES = frozenset({"evidence", "source_date", "source_message_id"})
+# Identifiers and verbatim quotes are not natural language; the language check skips them.
+UNTRANSLATED_FIELD_NAMES = VERBATIM_FIELD_NAMES | {"thread_id", "completions"}
 
 
 def _collect_translatable_fields(
@@ -139,7 +149,7 @@ def _collect_translatable_fields(
         fields: list[tuple[str, str]] = []
         properties = schema.get("properties", {})
         for key, value in payload.items():
-            if key in {"source_message_id", "thread_id", "completions"}:
+            if key in UNTRANSLATED_FIELD_NAMES:
                 continue
             property_schema = properties.get(key)
             if isinstance(property_schema, dict):
@@ -178,6 +188,32 @@ def _language_mismatch(payload: dict[str, Any], schema: dict[str, Any], *, langu
     if other <= target * tolerance:
         return None
     return f"{other} letters outside the target script vs {target} target-script letters"
+
+
+def _restore_verbatim_fields(original: dict[str, Any], repaired: dict[str, Any]) -> dict[str, Any]:
+    """Copy the verbatim fields of each candidate memory back after a language repair pass.
+
+    The repair prompt is told to leave `evidence` alone, but a model may still translate it;
+    a translated quote would later fail the grounding check against the inbound mail.
+    """
+    source = original.get("candidate_memories")
+    target = repaired.get("candidate_memories")
+    if not isinstance(source, list) or not isinstance(target, list):
+        return repaired
+    if len(source) != len(target):
+        LOGGER.warning(
+            "Language repair changed the number of candidate memories (%s -> %s); verbatim fields were not restored.",
+            len(source),
+            len(target),
+        )
+        return repaired
+    for original_item, repaired_item in zip(source, target):
+        if not isinstance(original_item, dict) or not isinstance(repaired_item, dict):
+            continue
+        for key in VERBATIM_FIELD_NAMES:
+            if key in original_item:
+                repaired_item[key] = original_item[key]
+    return repaired
 
 
 def _language_repair_payload(
@@ -300,7 +336,7 @@ class StructuredJSONClient(TextOnlyBackedClient):
                 f"Structured output for schema '{task.schema_name}' could not be repaired to target language "
                 f"'{self.settings.llm.language}'. Mismatch: {remaining}"
             )
-        return repaired
+        return _restore_verbatim_fields(output, repaired)
 
     def _complete_json(
         self, *, model: str, instructions: str, payload: dict[str, Any], schema_name: str, schema: dict[str, Any],

@@ -157,7 +157,7 @@ def export_letters(
         return parsed.replace(tzinfo=timezone) if parsed.tzinfo is None else parsed.astimezone(timezone)
 
     inbound_by_batch: dict[str | None, list[StoredInboundMessage]] = defaultdict(list)
-    for message in store.list_unconsumed_inbound(include_consumed=True):
+    for message in store.list_unconsumed_inbound(include_consumed=True, include_quarantined=True):
         inbound_by_batch[message.consumed_batch_id].append(message)
 
     # Each round: (local date of the round, inbound letters, (outbound, run started_at) or None).
@@ -260,7 +260,7 @@ def export_letters(
 
     sections: list[str] = []
     for _when, inbound, outbound in rounds:
-        letters = [inbound_letter(message) for message in sorted(inbound, key=lambda item: item.imap_uid)]
+        letters = [inbound_letter(message) for message in sorted(inbound, key=lambda item: (item.uidvalidity, item.imap_uid))]
         if outbound is not None:
             letters.append(outbound_letter(*outbound))
         fragments = [render_letter_html(letter) for letter in letters if letter is not None]
